@@ -182,3 +182,41 @@ test "codegen supports nested arrays, optional arrays, and struct/array event fi
   assert_true(mbt.contains("pub fn Tag::from_json_value(json : Json)"))
   assert_true(mbt.contains("Tag::from_json_value(raw_v)"))
 }
+
+///|
+test "emit_kotlin avoids Companion collision when enum has companion case and rejects colliding cases" {
+  let companion_schema =
+    #|{
+    #|  "name": "Chat",
+    #|  "enums": [
+    #|    { "name": "ConversationKind", "cases": ["companion", "person", "group"] },
+    #|    { "name": "BusyKind", "cases": ["companion", "wire", "codec", "factory", "dengui_companion"] }
+    #|  ],
+    #|  "view_model": [
+    #|    { "name": "kind", "type": "ConversationKind" },
+    #|    { "name": "busy", "type": "BusyKind" }
+    #|  ]
+    #|}
+  guard @codegen.parse_schema(companion_schema) is Ok(schema) else {
+    fail("expected companion enum case schema to parse")
+  }
+  let kt = @codegen.emit_kotlin(schema)
+  assert_true(kt.contains("  Companion(\"companion\"),\n"))
+  assert_true(kt.contains("  companion object Wire {\n"))
+  assert_true(kt.contains("  companion object WireCodec1 {\n"))
+  assert_false(kt.contains("enum class ConversationKind(val wireValue: String) {\n  Companion(\"companion\"),\n  Person(\"person\"),\n  Group(\"group\");\n  companion object {\n"))
+
+  // Duplicate PascalCase identifier in same enum is rejected cleanly
+  assert_true(
+    @codegen.parse_schema(
+      "{\"name\":\"A\",\"enums\":[{\"name\":\"E\",\"cases\":[\"foo_bar\",\"fooBar\"]}],\"view_model\":[]}",
+    )
+    is Err(_),
+  )
+  assert_true(
+    @codegen.parse_schema(
+      "{\"name\":\"A\",\"enums\":[{\"name\":\"E\",\"cases\":[\"___\"]}],\"view_model\":[]}",
+    )
+    is Err(_),
+  )
+}

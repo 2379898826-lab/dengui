@@ -243,6 +243,28 @@ fn emit_kotlin_data_class(
 }
 
 ///|
+fn kotlin_enum_companion_name(case_names : Array[String]) -> String? {
+  if !case_names.contains("Companion") {
+    return None
+  }
+  let candidates = ["Wire", "Codec", "Factory", "DenguiCompanion"]
+  for candidate in candidates {
+    if !case_names.contains(candidate) {
+      return Some(candidate)
+    }
+  }
+  let mut suffix = 1
+  while true {
+    let candidate = "WireCodec" + suffix.to_string()
+    if !case_names.contains(candidate) {
+      return Some(candidate)
+    }
+    suffix = suffix + 1
+  }
+  None
+}
+
+///|
 pub fn emit_kotlin(
   schema : AppSchema,
   package_name~ : String = "ai.dengui.generated",
@@ -252,13 +274,20 @@ pub fn emit_kotlin(
   out = out + "import org.json.JSONArray\nimport org.json.JSONObject\n\n"
   for e in schema.enums {
     out = out + "enum class \{e.name}(val wireValue: String) {\n"
+    let case_names : Array[String] = []
     for i, c in e.cases {
       let sep = if i + 1 < e.cases.length() { "," } else { ";" }
       let case_name = to_pascal_case(c)
+      case_names.push(case_name)
       out = out + "  \{case_name}(\"\{c}\")\{sep}\n"
     }
+    let comp_header = match kotlin_enum_companion_name(case_names) {
+      Some(comp_name) => "  companion object \{comp_name} {\n"
+      None => "  companion object {\n"
+    }
     out = out +
-      "  companion object {\n    fun fromWire(raw: String): \{e.name}? = entries.firstOrNull { it.wireValue == raw }\n  }\n}\n\n"
+      comp_header +
+      "    fun fromWire(raw: String): \{e.name}? = entries.firstOrNull { it.wireValue == raw }\n  }\n}\n\n"
   }
   for s in schema.structs {
     out = out + emit_kotlin_data_class(schema, s.name, s.fields) + "\n"

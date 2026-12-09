@@ -98,3 +98,60 @@ test "quickcheck parse_schema rejects arbitrary malformed input cleanly" {
     max_size=30,
   )
 }
+
+///|
+fn prop_kotlin_companion_enum_never_collides(seed : (String, String)) -> Bool {
+  let c1 = sanitize_ident(seed.0, "wire").to_lower()
+  let c2 = sanitize_ident(seed.1, "codec").to_lower()
+  let cases_str : Array[String] = ["companion"]
+  let seen : Map[String, Bool] = { "Companion": true }
+  for candidate in [c1, c2] {
+    let pascal = @codegen.to_pascal_case(candidate)
+    if pascal != "" && !seen.contains(pascal) {
+      seen[pascal] = true
+      cases_str.push(candidate)
+    }
+  }
+  let raw = Json::object({
+    "name": Json::string("PropComp"),
+    "enums": Json::array([
+      Json::object({
+        "name": Json::string("RoleKind"),
+        "cases": Json::array(cases_str.map(Json::string)),
+      }),
+    ]),
+    "structs": Json::array([]),
+    "view_model": Json::array([
+      Json::object({
+        "name": Json::string("role"),
+        "type": Json::string("RoleKind"),
+      }),
+    ]),
+    "events": Json::array([]),
+  }).stringify()
+  guard @codegen.parse_schema(raw) is Ok(schema) else { return false }
+  let kt = @codegen.emit_kotlin(schema)
+  if !kt.contains("  Companion(\"companion\")") {
+    return false
+  }
+  // Enum must not declare an unnamed companion object when Companion is a case
+  if kt.contains("  companion object {\n    fun fromWire") {
+    return false
+  }
+  // Chosen companion object name must not collide with any enum entry
+  for entry_pascal, _ in seen {
+    if kt.contains("  companion object " + entry_pascal + " {") {
+      return false
+    }
+  }
+  kt.contains("  companion object ") && kt.contains("    fun fromWire(raw: String): RoleKind?")
+}
+
+///|
+test "quickcheck kotlin enum with companion case picks non-colliding companion object" {
+  @qc.quick_check_fn(
+    prop_kotlin_companion_enum_never_collides,
+    max_success=100,
+    max_size=20,
+  )
+}

@@ -3,7 +3,7 @@
   "enums": [
     {
       "name": "ItemKind",
-      "cases": ["primary", "secondary"]
+      "cases": ["primary", "secondary", "companion"]
     }
   ],
   "structs": [

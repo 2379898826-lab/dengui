@@ -23,6 +23,19 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal fun serializeJsonValue(value: Any?): String = when (value) {
+  null, JSONObject.NULL -> "null"
+  is JSONObject -> value.toString()
+  is JSONArray -> value.toString()
+  is String -> JSONObject.quote(value)
+  is Boolean -> value.toString()
+  is Int, is Long -> value.toString()
+  is Double -> if (value.isFinite()) value.toString() else "null"
+  is Float -> if (value.isFinite()) value.toString() else "null"
+  is Number -> value.toString()
+  else -> JSONObject.quote(value.toString())
+}
+
 class DengCore<VM>(
   initial: VM,
   private val decodeViewModel: (JSONObject) -> VM,
@@ -209,7 +222,11 @@ class DengCore<VM>(
   }
 
   fun resolve(effectId: Int, result: JSONObject) {
-    val json = result.toString()
+    resolve(effectId, result as Any?)
+  }
+
+  fun resolve(effectId: Int, result: Any?) {
+    val json = serializeJsonValue(result)
     postMain {
       applyStepJson(NativeBridge.nativeResolve(effectId, json))
     }

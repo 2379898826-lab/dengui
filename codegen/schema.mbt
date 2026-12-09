@@ -197,6 +197,7 @@ pub fn parse_schema(json_text : String) -> Result[AppSchema, String] {
           _ => return Err("enum missing name")
         }
         let cases : Array[String] = []
+        let seen_case_names : Map[String, Bool] = Map([])
         guard eobj.get("cases") is Some(Array(carr)) else {
           return Err("enum \{ename} missing cases")
         }
@@ -204,6 +205,16 @@ pub fn parse_schema(json_text : String) -> Result[AppSchema, String] {
           guard c is String(cs) && cs != "" else {
             return Err("enum \{ename} cases must be non-empty strings")
           }
+          let pascal = to_pascal_case(cs)
+          if pascal == "" {
+            return Err("enum \{ename} case '\{cs}' has empty identifier")
+          }
+          if seen_case_names.contains(pascal) {
+            return Err(
+              "enum \{ename} has colliding case identifier '\{pascal}' for '\{cs}'",
+            )
+          }
+          seen_case_names[pascal] = true
           cases.push(cs)
         }
         if cases.length() == 0 {

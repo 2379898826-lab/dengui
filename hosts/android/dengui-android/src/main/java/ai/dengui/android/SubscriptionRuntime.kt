@@ -19,7 +19,46 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.util.concurrent.ConcurrentHashMap
+
+private val jsonNumberRegex = Regex("^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$")
+
+internal fun parseWebSocketText(text: String): Any {
+  val trimmed = text.trim()
+  if (trimmed.isEmpty()) {
+    return JSONObject().put("type", "text").put("body", text)
+  }
+  val parsed: Any? = try {
+    when {
+      trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("\"") -> {
+        val tokener = JSONTokener(trimmed)
+        val value = tokener.nextValue()
+        var hasTrailing = false
+        while (tokener.more()) {
+          val ch = tokener.next()
+          if (ch != '\u0000' && !ch.isWhitespace()) {
+            hasTrailing = true
+            break
+          }
+        }
+        if (hasTrailing) null else value
+      }
+      trimmed == "true" -> true
+      trimmed == "false" -> false
+      trimmed == "null" -> JSONObject.NULL
+      jsonNumberRegex.matches(trimmed) -> {
+        val tokener = JSONTokener(trimmed)
+        val value = tokener.nextValue()
+        if (tokener.more()) null else value
+      }
+      else -> null
+    }
+  } catch (_: Throwable) {
+    null
+  }
+  return parsed ?: JSONObject().put("type", "text").put("body", text)
+}
 
 class SubscriptionRuntime(
   private val context: Context? = null,
@@ -36,7 +75,7 @@ class SubscriptionRuntime(
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val entries = ConcurrentHashMap<String, Entry>()
 
-  fun apply(ops: JSONArray, emit: (Int, JSONObject) -> Unit) {
+  fun apply(ops: JSONArray, emit: (Int, Any) -> Unit) {
     for (i in 0 until ops.length()) {
       val op = ops.optJSONObject(i) ?: continue
       val opType = op.optString("op", "")
@@ -67,7 +106,7 @@ class SubscriptionRuntime(
     entries.remove(key)?.cancel?.invoke()
   }
 
-  private fun start(op: JSONObject, emit: (Int, JSONObject) -> Unit) {
+  private fun start(op: JSONObject, emit: (Int, Any) -> Unit) {
     val id = op.optInt("id", -1)
     val key = op.optString("key", "")
     val kind = op.optString("kind", "")
@@ -133,12 +172,7 @@ class SubscriptionRuntime(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-              val parsed = try {
-                JSONObject(text)
-              } catch (_: Throwable) {
-                JSONObject().put("type", "text").put("body", text)
-              }
-              emit(id, parsed)
+              emit(id, parseWebSocketText(text))
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
