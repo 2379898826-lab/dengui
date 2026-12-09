@@ -99,14 +99,22 @@ async fn run_tokens(matches : @argparse.Matches) -> Unit {
     Ok(s) => s
     Err(e) => fail("tokens error in \{tokens_path}: \{e}")
   }
+  let warnings = @tokens.audit_token_warnings(spec)
   match @tokens.audit_tokens(spec) {
-    Ok(results) =>
+    Ok(results) => {
       if results.length() > 0 {
         println("audit ok: \{results.length()} contrast checks passed")
       }
+      for w in warnings {
+        println("contrast warning: \{w}")
+      }
+    }
     Err(errs) => {
       for err in errs {
         println("contrast error: \{err}")
+      }
+      for w in warnings {
+        println("contrast warning: \{w}")
       }
       fail(
         "contrast audit failed for \{tokens_path} (\{errs.length()} error(s))",

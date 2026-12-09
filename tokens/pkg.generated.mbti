@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub fn audit_token_warnings(TokenSpec) -> Array[String]
+
 pub fn audit_tokens(TokenSpec) -> Result[Array[ContrastResult], Array[String]]
 
 pub fn composite_over(Rgba, Rgba) -> Rgba

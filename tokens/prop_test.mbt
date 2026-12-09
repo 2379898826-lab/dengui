@@ -150,3 +150,69 @@ fn prop_contrast_ratio_laws(
 test "quickcheck WCAG contrast_ratio satisfies symmetry, reflexivity, and bounds" {
   @qc.quick_check_fn(prop_contrast_ratio_laws, max_success=200, max_size=30)
 }
+
+///|
+fn prop_audit_token_warnings_tracks_coverage_and_overrides(
+  seed : (Bool, Bool, Bool),
+) -> Bool {
+  let has_check = seed.0
+  let has_ios_override = seed.1
+  let has_android_override = seed.2
+  let danger_obj : Map[String, Json] = {
+    "name": Json::string("danger"),
+    "light": Json::string("#C9241B"),
+    "dark": Json::string("#FF6961"),
+  }
+  if has_ios_override {
+    danger_obj["ios"] = Json::string("system:systemRed")
+  }
+  if has_android_override {
+    danger_obj["android"] = Json::string("m3:error")
+  }
+  let checks : Array[Json] = if has_check {
+    [
+      Json::object({
+        "fg": Json::string("ink.danger"),
+        "bg": Json::string("surface.field"),
+        "mode": Json::string("both"),
+        "min_ratio": Json::number(4.5),
+      }),
+    ]
+  } else {
+    []
+  }
+  let raw = Json::object({
+    "name": Json::string("PropWarn"),
+    "colors": Json::array([
+      Json::object({
+        "group": Json::string("ink"),
+        "tokens": Json::array([Json::object(danger_obj)]),
+      }),
+      Json::object({
+        "group": Json::string("surface"),
+        "tokens": Json::array([
+          Json::object({
+            "name": Json::string("field"),
+            "light": Json::string("#FFFFFF"),
+            "dark": Json::string("#1C1C1E"),
+          }),
+        ]),
+      }),
+    ]),
+    "contrast_checks": Json::array(checks),
+  }).stringify()
+  guard @tokens.parse_tokens(raw) is Ok(spec) else { return false }
+  let warnings = @tokens.audit_token_warnings(spec)
+  let expected_count = (if has_check { 0 } else { 1 }) +
+    (if has_ios_override || has_android_override { 1 } else { 0 })
+  warnings.length() == expected_count
+}
+
+///|
+test "quickcheck audit_token_warnings matches ink coverage and platform override flags" {
+  @qc.quick_check_fn(
+    prop_audit_token_warnings_tracks_coverage_and_overrides,
+    max_success=64,
+    max_size=10,
+  )
+}

@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -70,8 +71,30 @@ class DengCore<VM>(
   private val isDebugDiagnosticsEnabled: Boolean
     get() = debugDiagnostics || BuildConfig.DEBUG || effectRuntime.isAppDebuggable()
 
+  private class SliceObserver<T>(
+    typed: MutableStateFlow<T>,
+    private val key: String,
+    private val decode: (JSONObject) -> T,
+    private val onError: (String, String, Throwable) -> Unit,
+  ) {
+    private val typedRef = WeakReference(typed)
+
+    val isAlive: Boolean
+      get() = typedRef.get() != null
+
+    fun onSlice(obj: JSONObject): Boolean {
+      val target = typedRef.get() ?: return false
+      try {
+        target.value = decode(obj)
+      } catch (t: Throwable) {
+        onError("slice observer '$key'", obj.toString(), t)
+      }
+      return true
+    }
+  }
+
   private val sliceFlows = ConcurrentHashMap<String, MutableStateFlow<Any?>>()
-  private val typedSliceUpdaters = ConcurrentHashMap<String, CopyOnWriteArrayList<(JSONObject) -> Unit>>()
+  private val typedSliceUpdaters = ConcurrentHashMap<String, CopyOnWriteArrayList<SliceObserver<*>>>()
   private val effectJobs = ConcurrentHashMap<Int, Job>()
   private val debugStarted = AtomicBoolean(false)
 
@@ -96,6 +119,18 @@ class DengCore<VM>(
     logDecodeError(formatted, error)
   }
 
+  private fun pruneDeadObservers(list: CopyOnWriteArrayList<SliceObserver<*>>) {
+    if (list.any { !it.isAlive }) {
+      list.removeIf { !it.isAlive }
+    }
+  }
+
+  internal fun activeTypedSliceObserverCount(key: String): Int {
+    val list = typedSliceUpdaters[key] ?: return 0
+    pruneDeadObservers(list)
+    return list.size
+  }
+
   fun sliceFlow(key: String): StateFlow<Any?> {
     val flow = sliceFlows.computeIfAbsent(key) {
       MutableStateFlow(_slices.value[key])
@@ -117,14 +152,15 @@ class DengCore<VM>(
       }
     } ?: initial
     val typed = MutableStateFlow(current)
+    val observer = SliceObserver(
+      typed = typed,
+      key = key,
+      decode = decode,
+      onError = ::recordDecodeError,
+    )
     val list = typedSliceUpdaters.computeIfAbsent(key) { CopyOnWriteArrayList() }
-    list.add { obj ->
-      try {
-        typed.value = decode(obj)
-      } catch (t: Throwable) {
-        recordDecodeError("slice observer '$key'", obj.toString(), t)
-      }
-    }
+    pruneDeadObservers(list)
+    list.add(observer)
     return typed.asStateFlow()
   }
 
@@ -251,6 +287,7 @@ class DengCore<VM>(
   fun close() {
     effectJobs.values.forEach { it.cancel() }
     effectJobs.clear()
+    typedSliceUpdaters.clear()
     subscriptionRuntime.stopAll()
     scope.cancel()
   }
@@ -296,7 +333,17 @@ class DengCore<VM>(
           updated[k] = v
           sliceFlows[k]?.value = v
           if (v is JSONObject) {
-            typedSliceUpdaters[k]?.forEach { updater -> updater(v) }
+            typedSliceUpdaters[k]?.let { list ->
+              var hasDead = false
+              for (observer in list) {
+                if (!observer.onSlice(v)) {
+                  hasDead = true
+                }
+              }
+              if (hasDead) {
+                pruneDeadObservers(list)
+              }
+            }
           }
         }
       }

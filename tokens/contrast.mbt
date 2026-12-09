@@ -165,3 +165,81 @@ pub fn audit_tokens(
     Ok(results)
   }
 }
+
+///|
+fn collect_checked_color_names(spec : TokenSpec) -> Map[String, Bool] {
+  let checked : Map[String, Bool] = Map([])
+  for check in spec.contrast_checks {
+    checked[check.fg] = true
+    checked[check.bg] = true
+  }
+  checked
+}
+
+///|
+fn surface_check_coverage(spec : TokenSpec, fg_name : String) -> (Bool, Bool) {
+  let mut has_light = false
+  let mut has_dark = false
+  for check in spec.contrast_checks {
+    if check.fg == fg_name && check.bg.has_prefix("surface.") {
+      match check.mode {
+        Light => has_light = true
+        Dark => has_dark = true
+        Both => {
+          has_light = true
+          has_dark = true
+        }
+      }
+    }
+  }
+  (has_light, has_dark)
+}
+
+///|
+/// Return non-fatal WCAG audit warnings for `ink.*` tokens missing a
+/// `contrast_checks` entry against `surface.*` backgrounds, and for audited
+/// or `ink.*` tokens carrying platform system overrides (`ios: "system:..."`,
+/// `android: "m3:..."`) that cannot be verified from hex values alone.
+pub fn audit_token_warnings(spec : TokenSpec) -> Array[String] {
+  let warnings : Array[String] = []
+  let checked_names = collect_checked_color_names(spec)
+  for g in spec.colors {
+    for t in g.tokens {
+      let qname = g.group + "." + t.name
+      if g.group == "ink" {
+        let (has_light, has_dark) = surface_check_coverage(spec, qname)
+        if !has_light && !has_dark {
+          warnings.push(
+            "token '\{qname}' has no contrast_checks entry against any surface.* background",
+          )
+        } else if !has_light {
+          warnings.push(
+            "token '\{qname}' has contrast_checks against surface.* in dark mode only; missing light mode check",
+          )
+        } else if !has_dark {
+          warnings.push(
+            "token '\{qname}' has contrast_checks against surface.* in light mode only; missing dark mode check",
+          )
+        }
+      }
+      if g.group == "ink" || checked_names.contains(qname) {
+        let overrides : Array[String] = []
+        match t.ios {
+          Some(v) => overrides.push("ios='\{v}'")
+          None => ()
+        }
+        match t.android {
+          Some(v) => overrides.push("android='\{v}'")
+          None => ()
+        }
+        if overrides.length() > 0 {
+          let joined = overrides.join(", ")
+          warnings.push(
+            "token '\{qname}' carries unaudited platform override(s) (\{joined}) that bypass hex-based WCAG contrast_checks",
+          )
+        }
+      }
+    }
+  }
+  warnings
+}

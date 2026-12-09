@@ -292,3 +292,100 @@ test "emit_kotlin prioritizes explicit m3:primary over accent.primary fallback a
   assert_false(kt.contains("primary = palette.brand.ctaDup"))
   assert_true(kt.contains("onPrimary = palette.accent.onPrimary"))
 }
+
+///|
+test "audit_token_warnings flags unchecked ink tokens, partial modes, and platform overrides" {
+  // 1. Clean spec: all ink.* tokens checked against surface.* in both modes, no platform overrides.
+  let clean_raw =
+    #|{
+    #|  "name": "Clean",
+    #|  "colors": [
+    #|    {
+    #|      "group": "ink",
+    #|      "tokens": [
+    #|        { "name": "primary", "light": "#000000", "dark": "#FFFFFF" },
+    #|        { "name": "danger", "light": "#C9241B", "dark": "#FF6961" }
+    #|      ]
+    #|    },
+    #|    {
+    #|      "group": "surface",
+    #|      "tokens": [
+    #|        { "name": "page", "light": "#F2F2F7", "dark": "#1C1C1E" }
+    #|      ]
+    #|    },
+    #|    {
+    #|      "group": "line",
+    #|      "tokens": [
+    #|        { "name": "separator", "light": "#3C3C4333", "dark": "#54545899", "ios": "system:separator", "android": "m3:outlineVariant" }
+    #|      ]
+    #|    }
+    #|  ],
+    #|  "contrast_checks": [
+    #|    { "fg": "ink.primary", "bg": "surface.page", "mode": "both", "min_ratio": 7.0 },
+    #|    { "fg": "ink.danger", "bg": "surface.page", "mode": "light", "min_ratio": 4.5 },
+    #|    { "fg": "ink.danger", "bg": "surface.page", "mode": "dark", "min_ratio": 4.5 }
+    #|  ]
+    #|}
+  let clean_spec = match @tokens.parse_tokens(clean_raw) {
+    Ok(s) => s
+    Err(e) => fail(e)
+  }
+  assert_true(@tokens.audit_tokens(clean_spec) is Ok(_))
+  inspect(@tokens.audit_token_warnings(clean_spec).length(), content="0")
+
+  // 2. Round 2 regression pattern + missing/partial checks.
+  let warn_raw =
+    #|{
+    #|  "name": "Warn",
+    #|  "colors": [
+    #|    {
+    #|      "group": "ink",
+    #|      "tokens": [
+    #|        { "name": "primary", "light": "#000000", "dark": "#FFFFFF" },
+    #|        { "name": "secondary", "light": "#444444", "dark": "#CCCCCC" },
+    #|        { "name": "tertiary", "light": "#555555", "dark": "#AAAAAA" },
+    #|        { "name": "danger", "light": "#C9241B", "dark": "#FF6961", "ios": "system:systemRed", "android": "m3:error" }
+    #|      ]
+    #|    },
+    #|    {
+    #|      "group": "surface",
+    #|      "tokens": [
+    #|        { "name": "field", "light": "#FFFFFF", "dark": "#1C1C1E", "ios": "system:secondarySystemBackground" }
+    #|      ]
+    #|    }
+    #|  ],
+    #|  "contrast_checks": [
+    #|    { "fg": "ink.primary", "bg": "surface.field", "mode": "light", "min_ratio": 7.0 },
+    #|    { "fg": "ink.secondary", "bg": "surface.field", "mode": "dark", "min_ratio": 4.5 },
+    #|    { "fg": "ink.danger", "bg": "surface.field", "mode": "both", "min_ratio": 4.5 }
+    #|  ]
+    #|}
+  let warn_spec = match @tokens.parse_tokens(warn_raw) {
+    Ok(s) => s
+    Err(e) => fail(e)
+  }
+  assert_true(@tokens.audit_tokens(warn_spec) is Ok(_))
+  let warnings = @tokens.audit_token_warnings(warn_spec)
+  inspect(warnings.length(), content="5")
+  assert_true(
+    warnings[0].contains("'ink.primary'") &&
+    warnings[0].contains("missing dark mode"),
+  )
+  assert_true(
+    warnings[1].contains("'ink.secondary'") &&
+    warnings[1].contains("missing light mode"),
+  )
+  assert_true(
+    warnings[2].contains("'ink.tertiary'") &&
+    warnings[2].contains("no contrast_checks entry"),
+  )
+  assert_true(
+    warnings[3].contains("'ink.danger'") &&
+    warnings[3].contains("ios='system:systemRed'") &&
+    warnings[3].contains("android='m3:error'"),
+  )
+  assert_true(
+    warnings[4].contains("'surface.field'") &&
+    warnings[4].contains("ios='system:secondarySystemBackground'"),
+  )
+}
