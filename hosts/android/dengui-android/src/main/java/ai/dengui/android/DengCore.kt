@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,10 @@ class DengCore<VM>(
   private val decodeViewModel: (JSONObject) -> VM,
   val effectRuntime: EffectRuntime,
   val subscriptionRuntime: SubscriptionRuntime = SubscriptionRuntime(),
+  private val debugDiagnostics: Boolean = false,
+  private val logDecodeError: (String, Throwable) -> Unit = { msg, err ->
+    Log.e("DengCore", msg, err)
+  },
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -46,6 +51,12 @@ class DengCore<VM>(
   private val _slices = MutableStateFlow<Map<String, Any?>>(emptyMap())
   val slices: StateFlow<Map<String, Any?>> = _slices.asStateFlow()
 
+  private val _lastDecodeError = MutableStateFlow<String?>(null)
+  val lastDecodeError: StateFlow<String?> = _lastDecodeError.asStateFlow()
+
+  private val isDebugDiagnosticsEnabled: Boolean
+    get() = debugDiagnostics || BuildConfig.DEBUG || effectRuntime.isAppDebuggable()
+
   private val sliceFlows = ConcurrentHashMap<String, MutableStateFlow<Any?>>()
   private val typedSliceUpdaters = ConcurrentHashMap<String, CopyOnWriteArrayList<(JSONObject) -> Unit>>()
   private val effectJobs = ConcurrentHashMap<Int, Job>()
@@ -57,6 +68,19 @@ class DengCore<VM>(
 
   init {
     effectRuntime.subscriptionRuntime = subscriptionRuntime
+  }
+
+  private fun recordDecodeError(
+    contextLabel: String,
+    payloadSnippet: String,
+    error: Throwable,
+  ) {
+    if (!isDebugDiagnosticsEnabled) return
+    val snippet = payloadSnippet.replace('\n', ' ').take(240)
+    val detail = error.message ?: error::class.java.simpleName
+    val formatted = "[DengCore] $contextLabel decode failed: $detail | snippet: $snippet"
+    _lastDecodeError.value = formatted
+    logDecodeError(formatted, error)
   }
 
   fun sliceFlow(key: String): StateFlow<Any?> {
@@ -71,10 +95,23 @@ class DengCore<VM>(
     initial: T,
     decode: (JSONObject) -> T,
   ): StateFlow<T> {
-    val current = (_slices.value[key] as? JSONObject)?.let(decode) ?: initial
+    val current = (_slices.value[key] as? JSONObject)?.let { obj ->
+      try {
+        decode(obj)
+      } catch (t: Throwable) {
+        recordDecodeError("slice '$key'", obj.toString(), t)
+        null
+      }
+    } ?: initial
     val typed = MutableStateFlow(current)
     val list = typedSliceUpdaters.computeIfAbsent(key) { CopyOnWriteArrayList() }
-    list.add { obj -> typed.value = decode(obj) }
+    list.add { obj ->
+      try {
+        typed.value = decode(obj)
+      } catch (t: Throwable) {
+        recordDecodeError("slice observer '$key'", obj.toString(), t)
+      }
+    }
     return typed.asStateFlow()
   }
 
@@ -183,7 +220,8 @@ class DengCore<VM>(
     val response = NativeBridge.nativeDebug(line)
     val parsed = try {
       JSONObject(response)
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+      recordDecodeError("debug_response", response, t)
       null
     }
     val stepObj = parsed?.optJSONObject("step")
@@ -200,10 +238,11 @@ class DengCore<VM>(
     scope.cancel()
   }
 
-  private fun applyStepJson(raw: String) {
+  internal fun applyStepJson(raw: String) {
     val step = try {
       JSONObject(raw)
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+      recordDecodeError("step", raw, t)
       return
     }
     applyStep(step)
@@ -250,7 +289,11 @@ class DengCore<VM>(
     val changed = step.optBoolean("changed", false)
     val vmObj = step.optJSONObject("view_model")
     if (vmObj != null && (changed || nextRev <= 1)) {
-      _viewModel.value = decodeViewModel(vmObj)
+      try {
+        _viewModel.value = decodeViewModel(vmObj)
+      } catch (t: Throwable) {
+        recordDecodeError("view_model", vmObj.toString(), t)
+      }
     }
 
     val subOps = step.optJSONArray("sub_ops")

@@ -72,6 +72,7 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
   @Published private(set) var activeSubscriptions: Int32 = 0
   @Published private(set) var lastChangedSlices: [String] = []
   @Published private(set) var slices: [String: JSONValue] = [:]
+  @Published private(set) var lastDecodeError: String? = nil
 
   let effectRuntime: EffectRuntime
   let subscriptionRuntime: SubscriptionRuntime
@@ -203,6 +204,53 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
     }
   }
 
+  private func describeDecodeError(_ error: Error) -> String {
+    if let decodingError = error as? DecodingError {
+      let pathString: ([CodingKey]) -> String = { keys in
+        let joined = keys.map { key in
+          if let idx = key.intValue { return "[\(idx)]" }
+          return key.stringValue
+        }.joined(separator: ".")
+        return joined.isEmpty ? "<root>" : joined
+      }
+      switch decodingError {
+      case .keyNotFound(let key, let ctx):
+        return "keyNotFound('\(key.stringValue)') at \(pathString(ctx.codingPath)): \(ctx.debugDescription)"
+      case .typeMismatch(let type, let ctx):
+        return "typeMismatch(\(type)) at \(pathString(ctx.codingPath)): \(ctx.debugDescription)"
+      case .valueNotFound(let type, let ctx):
+        return "valueNotFound(\(type)) at \(pathString(ctx.codingPath)): \(ctx.debugDescription)"
+      case .dataCorrupted(let ctx):
+        return "dataCorrupted at \(pathString(ctx.codingPath)): \(ctx.debugDescription)"
+      @unknown default:
+        return decodingError.localizedDescription
+      }
+    }
+    return error.localizedDescription
+  }
+
+  private func recordDecodeError(context: String, payloadSnippet: String, error: Error) {
+    #if DEBUG
+    let singleLine = payloadSnippet.replacingOccurrences(of: "\n", with: " ")
+    let snippet = singleLine.count > 240 ? String(singleLine.prefix(240)) + "..." : singleLine
+    let message = "[DengCore] \(context) decode failed: \(describeDecodeError(error)) | snippet: \(snippet)"
+    lastDecodeError = message
+    fputs("\(message)\n", stderr)
+    #endif
+  }
+
+  private func recordDecodeError(context: String, payloadValue: JSONValue, error: Error) {
+    #if DEBUG
+    let snippet: String
+    if let data = try? encoder.encode(payloadValue), let text = String(data: data, encoding: .utf8) {
+      snippet = text
+    } else {
+      snippet = String(describing: payloadValue)
+    }
+    recordDecodeError(context: context, payloadSnippet: snippet, error: error)
+    #endif
+  }
+
   func handleDebugCommand(_ line: String) -> String {
     drainQueue()
     guard let ptr = makeMoonbitString(line) else {
@@ -210,26 +258,45 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
     }
     let response = takeMoonbitString(deng_debug(ptr))
     moonbit_decref(ptr)
-    if let data = response.data(using: .utf8),
-       let envelope = try? decoder.decode(DebugStepEnvelope<VM>.self, from: data),
-       let step = envelope.step {
-      applyStep(step)
+    if let data = response.data(using: .utf8) {
+      do {
+        let envelope = try decoder.decode(DebugStepEnvelope<VM>.self, from: data)
+        if let step = envelope.step {
+          applyStep(step)
+        }
+      } catch {
+        recordDecodeError(context: "debug_response", payloadSnippet: response, error: error)
+      }
     }
     return response
   }
 
-  private func applyStepJSON(_ raw: String) {
-    guard let data = raw.data(using: .utf8),
-          let step = try? decoder.decode(StepEnvelope<VM>.self, from: data) else {
+  func applyStepJSON(_ raw: String) {
+    guard let data = raw.data(using: .utf8) else {
+      recordDecodeError(
+        context: "step",
+        payloadSnippet: raw,
+        error: NSError(domain: "DengCore", code: -1, userInfo: [NSLocalizedDescriptionKey: "invalid UTF-8"])
+      )
       return
     }
-    applyStep(step)
+    do {
+      let step = try decoder.decode(StepEnvelope<VM>.self, from: data)
+      applyStep(step)
+    } catch {
+      recordDecodeError(context: "step", payloadSnippet: raw, error: error)
+    }
   }
 
   func decodeSlice<S: Decodable>(_ key: String, as type: S.Type) -> S? {
-    guard let value = slices[key],
-          let data = try? encoder.encode(value) else { return nil }
-    return try? decoder.decode(S.self, from: data)
+    guard let value = slices[key] else { return nil }
+    do {
+      let data = try encoder.encode(value)
+      return try decoder.decode(S.self, from: data)
+    } catch {
+      recordDecodeError(context: "slice '\(key)' as \(S.self)", payloadValue: value, error: error)
+      return nil
+    }
   }
 
   func slice<S: Decodable & Equatable & Sendable>(
@@ -243,11 +310,17 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
     var observers = sliceObservers[key] ?? []
     observers.append { [weak box, weak self] value in
       guard let box, let self else { return false }
-      guard let data = try? self.encoder.encode(value),
-            let decoded = try? self.decoder.decode(S.self, from: data) else {
-        return true
+      do {
+        let data = try self.encoder.encode(value)
+        let decoded = try self.decoder.decode(S.self, from: data)
+        box.update(decoded)
+      } catch {
+        self.recordDecodeError(
+          context: "slice observer '\(key)' as \(S.self)",
+          payloadValue: value,
+          error: error
+        )
       }
-      box.update(decoded)
       return true
     }
     sliceObservers[key] = observers

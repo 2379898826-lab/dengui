@@ -134,6 +134,16 @@ test "parse_tokens parses valid spec and emits all 5 targets cleanly" {
   assert_true(kotlin.contains("fontFeatureSettings = \"tnum\""))
   assert_true(kotlin.contains("fun MadolumoTheme("))
   assert_true(kotlin.contains("primary = scheme.onSurface"))
+  assert_true(kotlin.contains("fun colorScheme("))
+  assert_true(kotlin.contains("val LightColorScheme: ColorScheme"))
+  assert_true(kotlin.contains("val DarkColorScheme: ColorScheme"))
+  assert_true(kotlin.contains("lightColorScheme("))
+  assert_true(kotlin.contains("darkColorScheme("))
+  assert_true(kotlin.contains("onSurface = palette.ink.primary"))
+  assert_true(kotlin.contains("primary = palette.accent.primary"))
+  assert_true(kotlin.contains("onPrimary = palette.accent.onPrimary"))
+  assert_true(kotlin.contains("onBackground = palette.ink.primary"))
+  assert_true(kotlin.contains("MaterialTheme(colorScheme = colorScheme) {"))
 
   let ts = @tokens.emit_ts(spec)
   assert_true(ts.contains("export type MadolumoColorToken ="))
@@ -248,4 +258,37 @@ test "WCAG contrast ratio, alpha compositing, and audit failure detection" {
     Ok(_) => fail("expected audit error")
     Err(errs) => inspect(errs.length(), content="2")
   }
+}
+
+///|
+test "emit_kotlin prioritizes explicit m3:primary over accent.primary fallback and deduplicates slots" {
+  let raw =
+    #|{
+    #|  "name": "Custom",
+    #|  "colors": [
+    #|    {
+    #|      "group": "accent",
+    #|      "tokens": [
+    #|        { "name": "primary", "light": "#112233", "dark": "#445566" },
+    #|        { "name": "on_primary", "light": "#FFFFFF", "dark": "#000000" }
+    #|      ]
+    #|    },
+    #|    {
+    #|      "group": "brand",
+    #|      "tokens": [
+    #|        { "name": "cta", "light": "#0A7E3C", "dark": "#78E5A4", "android": "m3:primary" },
+    #|        { "name": "cta_dup", "light": "#000000", "dark": "#FFFFFF", "android": "m3:primary" }
+    #|      ]
+    #|    }
+    #|  ]
+    #|}
+  let spec = match @tokens.parse_tokens(raw) {
+    Ok(s) => s
+    Err(e) => fail(e)
+  }
+  let kt = @tokens.emit_kotlin(spec)
+  assert_true(kt.contains("primary = palette.brand.cta"))
+  assert_false(kt.contains("primary = palette.accent.primary"))
+  assert_false(kt.contains("primary = palette.brand.ctaDup"))
+  assert_true(kt.contains("onPrimary = palette.accent.onPrimary"))
 }

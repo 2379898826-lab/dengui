@@ -3,6 +3,8 @@ package ai.dengui.android
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.os.Build
@@ -29,28 +31,244 @@ import java.util.concurrent.ConcurrentHashMap
 
 typealias EffectHandler = suspend (JSONObject) -> JSONObject
 
-class InMemoryCookieJar : CookieJar {
-  private val store = ConcurrentHashMap<String, List<Cookie>>()
+interface CookieStore {
+  fun loadAll(): List<String>
+  fun saveAll(serialized: List<String>)
+  fun clear()
+}
+
+class SharedPreferencesCookieStore(
+  private val prefs: SharedPreferences,
+  private val key: String = "dengui_http_cookies",
+) : CookieStore {
+  override fun loadAll(): List<String> {
+    val raw = prefs.getString(key, null) ?: return emptyList()
+    return try {
+      val arr = JSONArray(raw)
+      buildList(arr.length()) {
+        for (i in 0 until arr.length()) {
+          val item = arr.optString(i, "")
+          if (item.isNotEmpty()) add(item)
+        }
+      }
+    } catch (_: Throwable) {
+      emptyList()
+    }
+  }
+
+  override fun saveAll(serialized: List<String>) {
+    if (serialized.isEmpty()) {
+      clear()
+      return
+    }
+    val arr = JSONArray()
+    for (entry in serialized) {
+      arr.put(entry)
+    }
+    prefs.edit().putString(key, arr.toString()).commit()
+  }
+
+  override fun clear() {
+    prefs.edit().remove(key).commit()
+  }
+}
+
+open class PersistentCookieJar(
+  private val store: CookieStore? = null,
+  private val persistSessionCookies: Boolean = false,
+  private val clockMs: () -> Long = { System.currentTimeMillis() },
+) : CookieJar {
+  constructor(
+    prefs: SharedPreferences,
+    key: String = "dengui_http_cookies",
+    persistSessionCookies: Boolean = false,
+    clockMs: () -> Long = { System.currentTimeMillis() },
+  ) : this(SharedPreferencesCookieStore(prefs, key), persistSessionCookies, clockMs)
+
+  private data class CookieKey(
+    val name: String,
+    val domain: String,
+    val path: String,
+  )
+
+  private val lock = Any()
+  private val cookies = LinkedHashMap<CookieKey, Cookie>()
+
+  init {
+    val loaded = store?.loadAll().orEmpty()
+    if (loaded.isNotEmpty()) {
+      val now = clockMs()
+      var droppedExpired = false
+      synchronized(lock) {
+        for (raw in loaded) {
+          val parsed = decodeCookie(raw)
+          if (parsed == null || parsed.expiresAt <= now) {
+            droppedExpired = true
+            continue
+          }
+          cookies[CookieKey(parsed.name, parsed.domain, parsed.path)] = parsed
+        }
+        if (droppedExpired) {
+          persistLocked()
+        }
+      }
+    }
+  }
 
   override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-    store[url.host] = cookies
+    val now = clockMs()
+    synchronized(lock) {
+      var changed = pruneExpiredLocked(now)
+      for (cookie in cookies) {
+        val key = CookieKey(cookie.name, cookie.domain, cookie.path)
+        if (cookie.expiresAt <= now) {
+          if (this.cookies.remove(key) != null) {
+            changed = true
+          }
+        } else {
+          this.cookies[key] = cookie
+          changed = true
+        }
+      }
+      if (changed) {
+        persistLocked()
+      }
+    }
   }
 
   override fun loadForRequest(url: HttpUrl): List<Cookie> {
-    return store[url.host] ?: emptyList()
+    val now = clockMs()
+    synchronized(lock) {
+      if (pruneExpiredLocked(now)) {
+        persistLocked()
+      }
+      return cookies.values
+        .filter { it.matches(url) }
+        .sortedByDescending { it.path.length }
+    }
+  }
+
+  fun clearCookies(host: String? = null) {
+    synchronized(lock) {
+      if (host == null) {
+        cookies.clear()
+        store?.clear()
+        return
+      }
+      val normalized = host.trim().lowercase()
+      val it = cookies.entries.iterator()
+      var removed = false
+      while (it.hasNext()) {
+        val cookie = it.next().value
+        val domain = cookie.domain.lowercase()
+        val matchesHost = domain == normalized ||
+          (!cookie.hostOnly && normalized.endsWith(".$domain"))
+        if (matchesHost) {
+          it.remove()
+          removed = true
+        }
+      }
+      if (removed) {
+        persistLocked()
+      }
+    }
+  }
+
+  fun snapshotCookies(): List<Cookie> {
+    val now = clockMs()
+    synchronized(lock) {
+      if (pruneExpiredLocked(now)) {
+        persistLocked()
+      }
+      return cookies.values.toList()
+    }
+  }
+
+  private fun pruneExpiredLocked(nowMs: Long): Boolean {
+    var removedPersistent = false
+    val it = cookies.entries.iterator()
+    while (it.hasNext()) {
+      val c = it.next().value
+      if (c.expiresAt <= nowMs) {
+        if (c.persistent || persistSessionCookies) {
+          removedPersistent = true
+        }
+        it.remove()
+      }
+    }
+    return removedPersistent
+  }
+
+  private fun persistLocked() {
+    val s = store ?: return
+    val encoded = cookies.values
+      .filter { it.persistent || persistSessionCookies }
+      .map { encodeCookie(it) }
+    s.saveAll(encoded)
+  }
+
+  private fun encodeCookie(cookie: Cookie): String {
+    return JSONObject()
+      .put("name", cookie.name)
+      .put("value", cookie.value)
+      .put("expires_at", cookie.expiresAt)
+      .put("domain", cookie.domain)
+      .put("path", cookie.path)
+      .put("secure", cookie.secure)
+      .put("http_only", cookie.httpOnly)
+      .put("host_only", cookie.hostOnly)
+      .toString()
+  }
+
+  private fun decodeCookie(raw: String): Cookie? {
+    return try {
+      val obj = JSONObject(raw)
+      val name = obj.optString("name", "")
+      val domain = obj.optString("domain", "")
+      if (name.isEmpty() || domain.isEmpty()) return null
+      val builder = Cookie.Builder()
+        .name(name)
+        .value(obj.optString("value", ""))
+        .expiresAt(obj.optLong("expires_at", Long.MAX_VALUE))
+        .path(obj.optString("path", "/"))
+      if (obj.optBoolean("host_only", false)) {
+        builder.hostOnlyDomain(domain)
+      } else {
+        builder.domain(domain)
+      }
+      if (obj.optBoolean("secure", false)) {
+        builder.secure()
+      }
+      if (obj.optBoolean("http_only", false)) {
+        builder.httpOnly()
+      }
+      builder.build()
+    } catch (_: Throwable) {
+      null
+    }
   }
 }
+
+class InMemoryCookieJar(
+  clockMs: () -> Long = { System.currentTimeMillis() },
+) : PersistentCookieJar(store = null, persistSessionCookies = false, clockMs = clockMs)
 
 class EffectRuntime(
   private val context: Context,
   prefsName: String = "dengui_storage",
   dbName: String = "dengui.sqlite",
-  val httpClient: OkHttpClient = OkHttpClient.Builder()
-    .cookieJar(InMemoryCookieJar())
-    .build(),
+  httpClient: OkHttpClient? = null,
+  cookiePrefs: SharedPreferences? = null,
 ) {
-  private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-  private val dbFile = context.applicationContext.getDatabasePath(dbName)
+  private val appContext = context.applicationContext ?: context
+  private val prefs = appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+  private val resolvedCookiePrefs = cookiePrefs
+    ?: appContext.getSharedPreferences("${prefsName}_cookies", Context.MODE_PRIVATE)
+  val cookieJar: PersistentCookieJar = PersistentCookieJar(resolvedCookiePrefs)
+  val httpClient: OkHttpClient = httpClient ?: OkHttpClient.Builder()
+    .cookieJar(cookieJar)
+    .build()
+  private val dbFile = appContext.getDatabasePath(dbName)
   private var db: SQLiteDatabase? = null
   private val dbLock = Any()
   private val handlers = ConcurrentHashMap<String, EffectHandler>()
@@ -59,6 +277,23 @@ class EffectRuntime(
 
   init {
     registerBuiltins()
+  }
+
+  fun clearCookies(host: String? = null) {
+    cookieJar.clearCookies(host)
+    val clientJar = httpClient.cookieJar
+    if (clientJar !== cookieJar && clientJar is PersistentCookieJar) {
+      clientJar.clearCookies(host)
+    }
+  }
+
+  internal fun isAppDebuggable(): Boolean {
+    return try {
+      val appInfo = appContext.applicationInfo ?: return false
+      (appInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    } catch (_: Throwable) {
+      false
+    }
   }
 
   fun register(kind: String, handler: EffectHandler) {

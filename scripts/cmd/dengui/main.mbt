@@ -194,9 +194,13 @@ async fn run_script(
 async fn run_build(matches : @argparse.Matches) -> Unit {
   let root = @env.current_dir().unwrap_or(".")
   let target = opt_value(matches, "target")
+  let core = opt_value(matches, "core")
   let entry = opt_value(matches, "entry")
+  let out = opt_value(matches, "out")
+  let dengui_dir = opt_value(matches, "dengui-dir")
   let app = opt_value(matches, "app")
   let device = flag_set(matches, "device")
+  let has_external_flags = core != "" || out != "" || dengui_dir != ""
   match target {
     "macos" => {
       let args : Array[String] = if entry != "" { [entry] } else { [] }
@@ -219,6 +223,7 @@ async fn run_build(matches : @argparse.Matches) -> Unit {
           run_script(root, "hosts/android/build.sh", args)
         }
       }
+    "android-ndk" => run_build_android_ndk(root, matches)
     "ios" =>
       match app {
         "madolumo_register" =>
@@ -226,20 +231,21 @@ async fn run_build(matches : @argparse.Matches) -> Unit {
         "chat" => run_script(root, "hosts/ios/build-chat-sim.sh", [])
         _ => run_script(root, "hosts/ios/build-sim.sh", [])
       }
-    "xcframework" => {
-      let args : Array[String] = []
-      if entry != "" {
-        args.push("--entry")
-        args.push(entry)
+    "ios-sim" =>
+      if !has_external_flags && entry == "" && is_dengui_root(root) {
+        match app {
+          "madolumo_register" =>
+            run_script(root, "hosts/ios/build-madolumo-register-sim.sh", [])
+          "chat" => run_script(root, "hosts/ios/build-chat-sim.sh", [])
+          _ => run_script(root, "hosts/ios/build-sim.sh", [])
+        }
+      } else {
+        run_build_xcframework(root, matches, false)
       }
-      if device {
-        args.push("--device")
-      }
-      run_script(root, "hosts/ios/build-xcframework.sh", args)
-    }
+    "xcframework" => run_build_xcframework(root, matches, device)
     other =>
       fail(
-        "unsupported build target '\{other}' (use macos|ios|xcframework|web|android)",
+        "unsupported build target '\{other}' (use macos|ios|ios-sim|xcframework|web|android|android-ndk)",
       )
   }
 }
@@ -520,13 +526,20 @@ async fn main {
   )
   let build_cmd = @argparse.Command(
     "build",
-    flags=[@argparse.FlagArg("device", long="device")],
+    flags=[
+      @argparse.FlagArg("device", long="device"),
+      @argparse.FlagArg("release", long="release"),
+    ],
     options=[
+      @argparse.OptionArg("core", long="core"),
       @argparse.OptionArg("entry", long="entry"),
+      @argparse.OptionArg("out", long="out"),
+      @argparse.OptionArg("dengui-dir", long="dengui-dir"),
       @argparse.OptionArg("app", long="app"),
+      @argparse.OptionArg("abi", long="abi"),
     ],
     positionals=[@argparse.PositionArg("target")],
-    about="Build macos, ios, xcframework, web, or android shell",
+    about="Build macos, ios, ios-sim, xcframework, web, android, or android-ndk target",
     arg_required_else_help=true,
   )
   let drive_cmd = @argparse.Command(

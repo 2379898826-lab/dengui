@@ -84,6 +84,9 @@ fn prop_emitters_deterministic_and_well_formed(seed : (String, Int32)) -> Bool {
   css1.contains("--brand-primary") &&
   sw1.contains("enum " + pascal + "Tokens") &&
   kt1.contains("object " + pascal + "Tokens") &&
+  kt1.contains("val LightColorScheme: ColorScheme") &&
+  kt1.contains("val DarkColorScheme: ColorScheme") &&
+  kt1.contains("MaterialTheme(colorScheme = colorScheme)") &&
   ts1.contains(pascal + "CssVars") &&
   mb1.contains("enum " + pascal + "ThemeMode")
 }

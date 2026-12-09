@@ -2,7 +2,10 @@
 package ai.dengui.madolumo.register.generated
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -161,6 +164,44 @@ object MadolumoTokens {
     @ReadOnlyComposable
     get() = LocalMadolumoColors.current
 
+  fun colorScheme(
+    palette: MadolumoColorPalette,
+    darkTheme: Boolean = false,
+  ): ColorScheme =
+    if (darkTheme) {
+      darkColorScheme(
+        onSurface = palette.ink.primary,
+        onSurfaceVariant = palette.ink.secondary,
+        outline = palette.ink.tertiary,
+        error = palette.ink.danger,
+        background = palette.surface.page,
+        surface = palette.surface.conversation,
+        surfaceVariant = palette.surface.field,
+        outlineVariant = palette.line.separator,
+        primary = palette.accent.primary,
+        onPrimary = palette.accent.onPrimary,
+        onBackground = palette.ink.primary
+      )
+    } else {
+      lightColorScheme(
+        onSurface = palette.ink.primary,
+        onSurfaceVariant = palette.ink.secondary,
+        outline = palette.ink.tertiary,
+        error = palette.ink.danger,
+        background = palette.surface.page,
+        surface = palette.surface.conversation,
+        surfaceVariant = palette.surface.field,
+        outlineVariant = palette.line.separator,
+        primary = palette.accent.primary,
+        onPrimary = palette.accent.onPrimary,
+        onBackground = palette.ink.primary
+      )
+    }
+
+  val LightColorScheme: ColorScheme = colorScheme(Light, darkTheme = false)
+
+  val DarkColorScheme: ColorScheme = colorScheme(Dark, darkTheme = true)
+
   object Space {
     val half: Dp = 4.dp
     val tight: Dp = 8.dp
@@ -278,29 +319,32 @@ val LocalMadolumoColors = staticCompositionLocalOf { MadolumoTokens.Light }
 fun MadolumoTheme(
   darkTheme: Boolean = isSystemInDarkTheme(),
   useMaterial3Semantics: Boolean = true,
+  colorScheme: ColorScheme = if (darkTheme) MadolumoTokens.DarkColorScheme else MadolumoTokens.LightColorScheme,
   content: @Composable () -> Unit,
 ) {
   val base = if (darkTheme) MadolumoTokens.Dark else MadolumoTokens.Light
-  val resolved = if (useMaterial3Semantics) {
-    val scheme = MaterialTheme.colorScheme
-    base.copy(
-      ink = base.ink.copy(
-        primary = scheme.onSurface,
-        secondary = scheme.onSurfaceVariant,
-        tertiary = scheme.outline,
-        danger = scheme.error
-      ),
-      surface = base.surface.copy(
-        page = scheme.background,
-        conversation = scheme.surface,
-        field = scheme.surfaceVariant
-      ),
-      line = base.line.copy(
-        separator = scheme.outlineVariant
+  MaterialTheme(colorScheme = colorScheme) {
+    val resolved = if (useMaterial3Semantics) {
+      val scheme = MaterialTheme.colorScheme
+      base.copy(
+        ink = base.ink.copy(
+          primary = scheme.onSurface,
+          secondary = scheme.onSurfaceVariant,
+          tertiary = scheme.outline,
+          danger = scheme.error
+        ),
+        surface = base.surface.copy(
+          page = scheme.background,
+          conversation = scheme.surface,
+          field = scheme.surfaceVariant
+        ),
+        line = base.line.copy(
+          separator = scheme.outlineVariant
+        )
       )
-    )
-  } else {
-    base
+    } else {
+      base
+    }
+    CompositionLocalProvider(LocalMadolumoColors provides resolved, content = content)
   }
-  CompositionLocalProvider(LocalMadolumoColors provides resolved, content = content)
 }

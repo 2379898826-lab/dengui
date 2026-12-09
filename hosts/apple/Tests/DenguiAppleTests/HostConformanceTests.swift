@@ -226,4 +226,34 @@ final class HostConformanceTests: XCTestCase {
     XCTAssertEqual(queried["ok"], .bool(true))
     XCTAssertEqual(queried["rows"]?.arrayValue?.count, 1)
   }
+
+  @MainActor
+  func testDengCoreExposesLastDecodeErrorOnStepAndSliceDrift() {
+    struct TestVM: Decodable, Sendable {
+      let title: String
+    }
+    struct RouteSlice: Decodable, Equatable, Sendable {
+      let screen: String
+    }
+
+    let core = DengCore(initial: TestVM(title: "init"))
+    XCTAssertNil(core.lastDecodeError)
+
+    // 1. ViewModel schema drift (missing required key 'title')
+    core.applyStepJSON(#"{"rev":1,"changed":true,"view_model":{"wrong":123},"effects":[],"pending_effects":0}"#)
+    let vmErr = core.lastDecodeError
+    XCTAssertNotNil(vmErr)
+    XCTAssertTrue(vmErr?.contains("keyNotFound('title')") == true, "unexpected error: \(String(describing: vmErr))")
+    XCTAssertTrue(vmErr?.contains("step") == true, "unexpected error: \(String(describing: vmErr))")
+    XCTAssertEqual(core.viewModel.title, "init")
+
+    // 2. Slice observer schema drift (type mismatch on 'screen')
+    let routeBox = core.slice("route", initial: RouteSlice(screen: "entry"))
+    core.applyStepJSON(#"{"rev":2,"changed":false,"slices":{"route":{"screen":999}},"effects":[],"pending_effects":0}"#)
+    let sliceErr = core.lastDecodeError
+    XCTAssertNotNil(sliceErr)
+    XCTAssertTrue(sliceErr?.contains("route") == true, "unexpected error: \(String(describing: sliceErr))")
+    XCTAssertTrue(sliceErr?.contains("typeMismatch") == true, "unexpected error: \(String(describing: sliceErr))")
+    XCTAssertEqual(routeBox.value.screen, "entry")
+  }
 }
