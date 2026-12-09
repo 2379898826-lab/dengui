@@ -1,0 +1,65 @@
+{
+  "name": "KitchenSink",
+  "default_locale": "en",
+  "locales": ["en", "zh-Hans", "ja", "ar"],
+  "entries": [
+    {
+      "key": "app.title",
+      "description": "Application display title",
+      "values": {
+        "en": "Kitchen Sink",
+        "zh-Hans": "全功能示例",
+        "ja": "キッチンシンク",
+        "ar": "مثال شامل"
+      }
+    },
+    {
+      "key": "auth.sign_in",
+      "description": "Primary sign-in CTA",
+      "values": {
+        "en": "Sign in",
+        "zh-Hans": "登录",
+        "ja": "サインイン",
+        "ar": "تسجيل الدخول"
+      }
+    },
+    {
+      "key": "auth.welcome_user",
+      "description": "Personalized greeting with string and int params",
+      "params": [
+        { "name": "name", "type": "string" },
+        { "name": "unread", "type": "int" }
+      ],
+      "values": {
+        "en": "Welcome, {name}! You have {unread} unread (100% synced).",
+        "zh-Hans": "欢迎，{name}！你有 {unread} 条未读（100% 已同步）。",
+        "ja": "{name}さん、ようこそ！未読は {unread} 件です（100% 同期済み）。",
+        "ar": "مرحبًا {name}! لديك {unread} غير مقروءة (تمت المزامنة 100%)."
+      }
+    },
+    {
+      "key": "settings.profile.quote",
+      "description": "Tests XML, quotes, apostrophes, newlines, and leading @/?",
+      "values": {
+        "en": "@support? It's \"ready\" & 100% verified <ok>\nLine 2",
+        "zh-Hans": "@support? 已确认 \"就绪\" & 100% <ok>\n第二行",
+        "ja": "@support? \"準備完了\" & 100% <ok>\n2行目",
+        "ar": "@support? \"جاهز\" & 100% <ok>\nالسطر الثاني"
+      }
+    },
+    {
+      "key": "chat.reordered_repeat",
+      "description": "Tests reordered and repeated placeholders plus escaped braces",
+      "params": [
+        { "name": "first", "type": "string" },
+        { "name": "count", "type": "int" }
+      ],
+      "values": {
+        "en": "{{literal}} {count} items for {first} (again: {first})",
+        "zh-Hans": "{{literal}} {first} 有 {count} 项（再次：{first}）",
+        "ja": "{{literal}} {first} に {count} 件（再掲: {first}）",
+        "ar": "{{literal}} {count} عناصر لـ {first} (مرة أخرى: {first})"
+      }
+    }
+  ]
+}

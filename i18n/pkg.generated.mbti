@@ -1,0 +1,89 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "dengui/i18n"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn android_res_id(String) -> String
+
+pub fn audit_strings(StringSpec) -> Result[AuditSummary, Array[String]]
+
+pub fn emit_android_res(StringSpec) -> Array[(String, String)]
+
+pub fn emit_apple_lproj(StringSpec) -> Array[(String, String)]
+
+pub fn emit_kotlin(StringSpec, package_name? : String, android_package? : String) -> String
+
+pub fn emit_moonbit(StringSpec) -> String
+
+pub fn emit_swift(StringSpec) -> String
+
+pub fn emit_ts(StringSpec) -> String
+
+pub fn emit_xcstrings(StringSpec) -> String
+
+pub fn extract_placeholders(String) -> Result[Array[String], String]
+
+pub fn is_valid_key(String) -> Bool
+
+pub fn is_valid_locale_tag(String) -> Bool
+
+pub fn is_valid_param_name(String) -> Bool
+
+pub fn key_segments(String) -> Array[String]
+
+pub fn locale_to_android_values_dir(String, String) -> String
+
+pub fn member_path(String) -> String
+
+pub fn parse_strings(String) -> Result[StringSpec, String]
+
+pub fn to_camel_case(String) -> String
+
+pub fn to_pascal_case(String) -> String
+
+pub fn to_snake_case(String) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct AuditSummary {
+  entry_count : Int32
+  locale_count : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ParamType {
+  PString
+  PInt
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StringEntry {
+  key : String
+  values : Map[String, String]
+  params : Array[StringParam]
+  description : String?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StringParam {
+  name : String
+  ty : ParamType
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StringSpec {
+  name : String
+  default_locale : String
+  locales : Array[String]
+  entries : Array[StringEntry]
+}
+pub fn StringSpec::find_entry(Self, String) -> StringEntry?
+
+// Type aliases
+
+// Traits

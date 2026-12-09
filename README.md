@@ -144,6 +144,7 @@ realtime/             reusable pure WebSocket / sequence-correlated heartbeat / 
 testing/              virtual-clock TestApp harness with safety violation & replay assertions
 codegen/              Schema -> Swift 6 / Kotlin / TypeScript / MoonBit bindings generator + kitchen_sink_schema.json
 tokens/               Design token compiler & WCAG contrast auditor -> CSS / SwiftUI / Compose / TS / MoonBit
+i18n/                 Build-time localization auditor & compiler -> .lproj/.xcstrings/Swift, strings.xml/Kotlin, MoonBit, TS
 demos/
   ├─ todo/            Todo reference core + shared foreign_library app/
   ├─ chat_realtime/   Madolumo Chat core + shared foreign_library app/
@@ -165,6 +166,7 @@ docs/                 architecture, API freeze, agent-native debug, benchmarks, 
 - [Agent-Native Debug & Replay Protocol](./docs/agent-native-v2.md)
 - [v0.8 (RC) Scale Benchmarks & FFI ASan Audit](./docs/benchmarks-v0.8.md)
 - [Design Tokens & Multi-Platform Theming](./docs/design-tokens.md)
+- [Build-Time Localization (`dengui/i18n`)](./docs/i18n.md)
 - [Roadmap to 1.0](./docs/roadmap-v1.md)
 
 ## License

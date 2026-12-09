@@ -53,6 +53,7 @@ jobs:
           moon coverage report --format cobertura -p dengui/testing -o coverage/coverage-testing.xml
           moon coverage report --format cobertura -p dengui/codegen -o coverage/coverage-codegen.xml
           moon coverage report --format cobertura -p dengui/tokens -o coverage/coverage-tokens.xml
+          moon coverage report --format cobertura -p dengui/i18n -o coverage/coverage-i18n.xml
           moon coverage report --format cobertura -p dengui/demos/todo -o coverage/coverage-todo.xml
           moon coverage report --format cobertura -p dengui/demos/chat_realtime -o coverage/coverage-chat-realtime.xml
 
@@ -72,6 +73,7 @@ jobs:
           moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label testing coverage/coverage-testing.xml
           moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label codegen coverage/coverage-codegen.xml
           moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label tokens coverage/coverage-tokens.xml
+          moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label i18n coverage/coverage-i18n.xml
           moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label todo coverage/coverage-todo.xml
           moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label chat_realtime coverage/coverage-chat-realtime.xml
 
@@ -105,6 +107,12 @@ jobs:
             --swift hosts/ios/madolumo_register/Generated/MadolumoTokensGenerated.swift \
             --kotlin hosts/android/madolumo-register/src/main/java/ai/dengui/madolumo/register/generated/MadolumoTokensGenerated.kt \
             --kotlin-package ai.dengui.madolumo.register.generated --check
+          moon run --target native scripts/cmd/dengui -- i18n i18n/kitchen_sink_strings.json \
+            --apple-lproj /tmp/ks_lproj --xcstrings /tmp/ks.xcstrings --swift /tmp/KsL10n.swift \
+            --android-res /tmp/ks_res --kotlin /tmp/KsL10n.kt --kotlin-package ai.dengui.madolumo.register.generated \
+            --mbt /tmp/ks_i18n.mbt --ts /tmp/ks_i18n.ts
+          rm -rf /tmp/ks_lproj /tmp/ks_res
+          rm -f /tmp/ks.xcstrings /tmp/KsL10n.swift /tmp/KsL10n.kt /tmp/ks_i18n.mbt /tmp/ks_i18n.ts
           rm -f /tmp/TodoGen.swift /tmp/todo.gen.ts /tmp/todo_gen.mbt /tmp/TodoGen.kt /tmp/ChatGen.swift /tmp/chat.gen.ts /tmp/chat_gen.mbt /tmp/ChatGen.kt /tmp/RegGen.swift /tmp/reg.gen.ts /tmp/reg_gen.mbt /tmp/RegGen.kt /tmp/KitchenSink.swift /tmp/kitchen_sink.ts /tmp/kitchen_sink.mbt /tmp/KitchenSink.kt /tmp/ks.css /tmp/KsTokens.swift /tmp/KsTokens.kt /tmp/ks_tokens.ts /tmp/ks_tokens.mbt
           if grep -rn "file:///" docs/; then
             echo "error: local file:/// link found in docs/" >&2
@@ -144,6 +152,9 @@ jobs:
           swiftc -typecheck -swift-version 6 /tmp/KitchenSinkTokens.swift
           swiftc -typecheck -swift-version 6 hosts/ios/madolumo_register/Generated/MadolumoTokensGenerated.swift
           rm -f /tmp/KitchenSinkTokens.swift
+          moon run --target native scripts/cmd/dengui -- i18n i18n/kitchen_sink_strings.json --swift /tmp/KitchenSinkL10n.swift
+          swiftc -typecheck -swift-version 6 /tmp/KitchenSinkL10n.swift
+          rm -f /tmp/KitchenSinkL10n.swift
           swiftc -typecheck -swift-version 6 -import-objc-header hosts/apple/bridge.h \
             hosts/apple/Capture.swift hosts/apple/DebugServer.swift hosts/apple/SQLiteStore.swift \
             hosts/apple/SubscriptionRuntime.swift hosts/apple/EffectRuntime.swift \

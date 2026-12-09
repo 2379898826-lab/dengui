@@ -1,0 +1,268 @@
+///|
+/// Emit Swift 6 (`Sendable`-safe) `L10n` namespace using `Bundle.main.localizedString(forKey:value:table:)`
+/// and single-pass named placeholder interpolation.
+priv struct SwiftNsNode {
+  name : String
+  children : Array[SwiftNsNode]
+  entries : Array[(String, StringEntry)]
+}
+
+///|
+fn insert_swift_ns_node(
+  node : SwiftNsNode,
+  segs : Array[String],
+  depth : Int32,
+  entry : StringEntry,
+) -> Unit {
+  if depth + 1 >= segs.length() {
+    node.entries.push((to_camel_case(segs[depth]), entry))
+    return
+  }
+  let child_name = to_pascal_case(segs[depth])
+  for child in node.children {
+    if child.name == child_name {
+      insert_swift_ns_node(child, segs, depth + 1, entry)
+      return
+    }
+  }
+  let child : SwiftNsNode = { name: child_name, children: [], entries: [], }
+  node.children.push(child)
+  insert_swift_ns_node(child, segs, depth + 1, entry)
+}
+
+///|
+fn escape_swift_keyword(ident : String) -> String {
+  match ident {
+    "associatedtype"
+    | "class"
+    | "deinit"
+    | "enum"
+    | "extension"
+    | "fileprivate"
+    | "func"
+    | "import"
+    | "init"
+    | "inout"
+    | "internal"
+    | "let"
+    | "open"
+    | "operator"
+    | "private"
+    | "precedencegroup"
+    | "protocol"
+    | "public"
+    | "rethrows"
+    | "static"
+    | "struct"
+    | "subscript"
+    | "typealias"
+    | "var"
+    | "break"
+    | "case"
+    | "continue"
+    | "default"
+    | "defer"
+    | "do"
+    | "else"
+    | "fallthrough"
+    | "for"
+    | "guard"
+    | "if"
+    | "in"
+    | "repeat"
+    | "return"
+    | "switch"
+    | "where"
+    | "while"
+    | "as"
+    | "Any"
+    | "catch"
+    | "false"
+    | "is"
+    | "nil"
+    | "self"
+    | "Self"
+    | "super"
+    | "throw"
+    | "throws"
+    | "true"
+    | "try"
+    | "Type"
+    | "Protocol" => "`" + ident + "`"
+    _ => ident
+  }
+}
+
+///|
+fn escape_swift_string_literal(s : String) -> String {
+  let buf = StringBuilder()
+  for ch in s {
+    match ch {
+      '\\' => buf.write_string("\\\\")
+      '"' => buf.write_string("\\\"")
+      '\n' => buf.write_string("\\n")
+      '\r' => buf.write_string("\\r")
+      '\t' => buf.write_string("\\t")
+      _ => buf.write_char(ch)
+    }
+  }
+  buf.to_string()
+}
+
+///|
+fn swift_param_type(ty : ParamType) -> String {
+  match ty {
+    PString => "String"
+    PInt => "Int"
+  }
+}
+
+///|
+fn swift_param_to_string_expr(param : StringParam, var_name : String) -> String {
+  match param.ty {
+    PString => var_name
+    PInt => "String(\{var_name})"
+  }
+}
+
+///|
+fn emit_swift_ns_node(
+  node : SwiftNsNode,
+  default_locale : String,
+  indent : String,
+  buf : StringBuilder,
+) -> Unit {
+  for entry_pair in node.entries {
+    let member_raw = entry_pair.0
+    let entry = entry_pair.1
+    let member_name = escape_swift_keyword(member_raw)
+    match entry.description {
+      Some(desc) => {
+        let clean = desc
+          .replace_all(old="\n", new=" ")
+          .replace_all(old="\r", new="")
+        buf.write_string("\{indent}/// \{clean}\n")
+      }
+      None => ()
+    }
+    let fallback_raw = entry.values.get(default_locale).unwrap_or("")
+    let fallback = if entry.params.length() == 0 {
+      unescape_double_braces(fallback_raw)
+    } else {
+      fallback_raw
+    }
+    let key_lit = escape_swift_string_literal(entry.key)
+    let fallback_lit = escape_swift_string_literal(fallback)
+    if entry.params.length() == 0 {
+      buf.write_string("\{indent}static var \{member_name}: String {\n")
+      buf.write_string(
+        "\{indent}  Bundle.main.localizedString(forKey: \"\{key_lit}\", value: \"\{fallback_lit}\", table: nil)\n",
+      )
+      buf.write_string("\{indent}}\n\n")
+    } else {
+      let sig_parts : Array[String] = []
+      let dict_parts : Array[String] = []
+      for p in entry.params {
+        let p_camel = to_camel_case(p.name)
+        let p_ident = escape_swift_keyword(p_camel)
+        sig_parts.push("\{p_ident}: \{swift_param_type(p.ty)}")
+        let p_key = escape_swift_string_literal(p.name)
+        let val_expr = swift_param_to_string_expr(p, p_ident)
+        dict_parts.push("\"\{p_key}\": \{val_expr}")
+      }
+      let sig = sig_parts.join(", ")
+      let dict_lit = dict_parts.join(", ")
+      buf.write_string(
+        "\{indent}static func \{member_name}(\{sig}) -> String {\n",
+      )
+      buf.write_string(
+        "\{indent}  let denguiTemplate = Bundle.main.localizedString(forKey: \"\{key_lit}\", value: \"\{fallback_lit}\", table: nil)\n",
+      )
+      buf.write_string(
+        "\{indent}  return denguiInterpolate(denguiTemplate, [\{dict_lit}])\n",
+      )
+      buf.write_string("\{indent}}\n\n")
+    }
+  }
+  for child in node.children {
+    let child_ident = escape_swift_keyword(child.name)
+    buf.write_string("\{indent}enum \{child_ident} {\n")
+    emit_swift_ns_node(child, default_locale, indent + "  ", buf)
+    buf.write_string("\{indent}}\n\n")
+  }
+}
+
+///|
+fn has_any_params(spec : StringSpec) -> Bool {
+  for entry in spec.entries {
+    if entry.params.length() > 0 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Emit Swift 6 `L10n` enum using `Bundle.main.localizedString(forKey:value:table:)`
+/// and safe single-pass named placeholder replacement.
+pub fn emit_swift(spec : StringSpec) -> String {
+  let root : SwiftNsNode = { name: "L10n", children: [], entries: [], }
+  for entry in spec.entries {
+    insert_swift_ns_node(root, key_segments(entry.key), 0, entry)
+  }
+  let buf = StringBuilder()
+  buf.write_string(
+    "// Generated by dengui i18n from \{spec.name}. Do not edit manually.\n",
+  )
+  buf.write_string("import Foundation\n\n")
+  buf.write_string("enum L10n {\n")
+  emit_swift_ns_node(root, spec.default_locale, "  ", buf)
+  buf.write_string("}\n")
+  let alias_name = to_pascal_case(spec.name) + "L10n"
+  if alias_name != "L10n" {
+    buf.write_string("\ntypealias \{alias_name} = L10n\n")
+  }
+  if has_any_params(spec) {
+    buf.write_string(
+      (
+        #|
+        #|private func denguiInterpolate(_ template: String, _ args: [String: String]) -> String {
+        #|  var out = ""
+        #|  out.reserveCapacity(template.count)
+        #|  var i = template.startIndex
+        #|  while i < template.endIndex {
+        #|    let ch = template[i]
+        #|    if ch == "{" {
+        #|      let next = template.index(after: i)
+        #|      if next < template.endIndex && template[next] == "{" {
+        #|        out.append("{")
+        #|        i = template.index(after: next)
+        #|        continue
+        #|      }
+        #|      if let close = template[next...].firstIndex(of: "}") {
+        #|        let name = String(template[next..<close])
+        #|        if let val = args[name] {
+        #|          out.append(val)
+        #|          i = template.index(after: close)
+        #|          continue
+        #|        }
+        #|      }
+        #|    } else if ch == "}" {
+        #|      let next = template.index(after: i)
+        #|      if next < template.endIndex && template[next] == "}" {
+        #|        out.append("}")
+        #|        i = template.index(after: next)
+        #|        continue
+        #|      }
+        #|    }
+        #|    out.append(ch)
+        #|    i = template.index(after: i)
+        #|  }
+        #|  return out
+        #|}
+        #|
+      ),
+    )
+  }
+  buf.to_string()
+}

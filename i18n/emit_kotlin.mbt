@@ -1,0 +1,207 @@
+///|
+/// Emit Kotlin typed `L10n` `@Composable` (`stringResource`) and `Context` (`context.getString`) helpers.
+priv struct KotlinNsNode {
+  name : String
+  children : Array[KotlinNsNode]
+  entries : Array[(String, StringEntry)]
+}
+
+///|
+fn insert_kotlin_ns_node(
+  node : KotlinNsNode,
+  segs : Array[String],
+  depth : Int32,
+  entry : StringEntry,
+) -> Unit {
+  if depth + 1 >= segs.length() {
+    node.entries.push((to_camel_case(segs[depth]), entry))
+    return
+  }
+  let child_name = to_pascal_case(segs[depth])
+  for child in node.children {
+    if child.name == child_name {
+      insert_kotlin_ns_node(child, segs, depth + 1, entry)
+      return
+    }
+  }
+  let child : KotlinNsNode = { name: child_name, children: [], entries: [], }
+  node.children.push(child)
+  insert_kotlin_ns_node(child, segs, depth + 1, entry)
+}
+
+///|
+fn escape_kotlin_keyword(ident : String) -> String {
+  match ident {
+    "as"
+    | "break"
+    | "class"
+    | "continue"
+    | "do"
+    | "else"
+    | "false"
+    | "for"
+    | "fun"
+    | "if"
+    | "in"
+    | "interface"
+    | "is"
+    | "null"
+    | "object"
+    | "package"
+    | "return"
+    | "super"
+    | "this"
+    | "throw"
+    | "true"
+    | "try"
+    | "typealias"
+    | "typeof"
+    | "val"
+    | "var"
+    | "when"
+    | "while" => "`" + ident + "`"
+    _ => ident
+  }
+}
+
+///|
+fn kotlin_param_type(ty : ParamType) -> String {
+  match ty {
+    PString => "String"
+    PInt => "Int"
+  }
+}
+
+///|
+fn has_param_named(params : Array[StringParam], target : String) -> Bool {
+  for p in params {
+    if to_camel_case(p.name) == target {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn sanitize_kdoc(s : String) -> String {
+  s
+  .replace_all(old="\r", new="")
+  .replace_all(old="\n", new=" ")
+  .replace_all(old="*/", new="* /")
+}
+
+///|
+fn emit_kotlin_ns_node(
+  node : KotlinNsNode,
+  indent : String,
+  buf : StringBuilder,
+) -> Unit {
+  for entry_pair in node.entries {
+    let member_raw = entry_pair.0
+    let entry = entry_pair.1
+    let member_name = escape_kotlin_keyword(member_raw)
+    let res_id = android_res_id(entry.key)
+    match entry.description {
+      Some(desc) => buf.write_string("\{indent}/** \{sanitize_kdoc(desc)} */\n")
+      None => ()
+    }
+    if entry.params.length() == 0 {
+      buf.write_string("\{indent}@Composable\n")
+      buf.write_string("\{indent}@ReadOnlyComposable\n")
+      buf.write_string("\{indent}fun \{member_name}(): String =\n")
+      buf.write_string("\{indent}  stringResource(R.string.\{res_id})\n\n")
+      buf.write_string(
+        "\{indent}fun \{member_name}(context: Context): String =\n",
+      )
+      buf.write_string("\{indent}  context.getString(R.string.\{res_id})\n\n")
+    } else {
+      let sig_parts : Array[String] = []
+      let arg_parts : Array[String] = []
+      for p in entry.params {
+        let p_ident = escape_kotlin_keyword(to_camel_case(p.name))
+        sig_parts.push("\{p_ident}: \{kotlin_param_type(p.ty)}")
+        arg_parts.push(p_ident)
+      }
+      let sig = sig_parts.join(", ")
+      let args = arg_parts.join(", ")
+      let ctx_param = if has_param_named(entry.params, "context") {
+        "ctx"
+      } else {
+        "context"
+      }
+      buf.write_string("\{indent}@Composable\n")
+      buf.write_string("\{indent}@ReadOnlyComposable\n")
+      buf.write_string("\{indent}fun \{member_name}(\{sig}): String =\n")
+      buf.write_string(
+        "\{indent}  stringResource(R.string.\{res_id}, \{args})\n\n",
+      )
+      buf.write_string(
+        "\{indent}fun \{member_name}(\{ctx_param}: Context, \{sig}): String =\n",
+      )
+      buf.write_string(
+        "\{indent}  \{ctx_param}.getString(R.string.\{res_id}, \{args})\n\n",
+      )
+    }
+  }
+  for child in node.children {
+    let child_ident = escape_kotlin_keyword(child.name)
+    buf.write_string("\{indent}object \{child_ident} {\n")
+    emit_kotlin_ns_node(child, indent + "  ", buf)
+    buf.write_string("\{indent}}\n\n")
+  }
+}
+
+///|
+fn resolve_android_r_import(
+  package_name : String,
+  android_package : String,
+) -> String? {
+  if android_package != "" {
+    if android_package == package_name {
+      None
+    } else {
+      Some(android_package + ".R")
+    }
+  } else if package_name.has_suffix(".generated") && package_name.length() > 10 {
+    Some(package_name[:package_name.length() - 10].to_owned() + ".R")
+  } else {
+    None
+  }
+}
+
+///|
+/// Emit Kotlin typed `L10n` `@Composable` (`stringResource`) and `Context` (`getString`) helpers.
+pub fn emit_kotlin(
+  spec : StringSpec,
+  package_name~ : String = "ai.dengui.generated",
+  android_package~ : String = "",
+) -> String {
+  let root : KotlinNsNode = { name: "L10n", children: [], entries: [], }
+  for entry in spec.entries {
+    insert_kotlin_ns_node(root, key_segments(entry.key), 0, entry)
+  }
+  let buf = StringBuilder()
+  buf.write_string(
+    "// Generated by dengui i18n from \{spec.name}. Do not edit manually.\n",
+  )
+  buf.write_string("package \{package_name}\n\n")
+  if spec.entries.length() > 0 {
+    buf.write_string("import android.content.Context\n")
+    buf.write_string("import androidx.compose.runtime.Composable\n")
+    buf.write_string("import androidx.compose.runtime.ReadOnlyComposable\n")
+    buf.write_string("import androidx.compose.ui.res.stringResource\n")
+    match resolve_android_r_import(package_name, android_package) {
+      Some(r_import) => buf.write_string("import \{r_import}\n")
+      None => ()
+    }
+    buf.write_string("\n")
+  }
+  buf.write_string("object L10n {\n")
+  emit_kotlin_ns_node(root, "  ", buf)
+  buf.write_string("}\n")
+  let alias_name = to_pascal_case(spec.name) + "L10n"
+  if alias_name != "L10n" {
+    buf.write_string("\ntypealias \{alias_name} = L10n\n")
+  }
+  buf.to_string()
+}

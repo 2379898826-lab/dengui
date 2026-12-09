@@ -181,6 +181,109 @@ async fn run_tokens(matches : @argparse.Matches) -> Unit {
 }
 
 ///|
+async fn run_i18n(matches : @argparse.Matches) -> Unit {
+  let strings_path = opt_value(matches, "strings")
+  require(strings_path != "", "missing strings.json path")
+  let check_only = flag_set(matches, "check")
+  let audit_only = flag_set(matches, "audit-only")
+  let raw = @fs.read_text(strings_path)
+  let spec = match @i18n.parse_strings(raw) {
+    Ok(s) => s
+    Err(e) => fail("i18n error in \{strings_path}: \{e}")
+  }
+  match @i18n.audit_strings(spec) {
+    Ok(summary) =>
+      println(
+        "audit ok: \{summary.entry_count} keys x \{summary.locale_count} locales passed",
+      )
+    Err(errs) => {
+      for err in errs {
+        println("i18n error: \{err}")
+      }
+      fail("i18n audit failed for \{strings_path} (\{errs.length()} error(s))")
+    }
+  }
+  if audit_only {
+    return
+  }
+  let apple_lproj_out = opt_value(matches, "apple-lproj")
+  let xcstrings_out = opt_value(matches, "xcstrings")
+  let swift_out = opt_value(matches, "swift")
+  let android_res_out = opt_value(matches, "android-res")
+  let kt_out = opt_value(matches, "kotlin")
+  let mbt_out = opt_value(matches, "mbt")
+  let ts_out = opt_value(matches, "ts")
+  require(
+    apple_lproj_out != "" ||
+    xcstrings_out != "" ||
+    swift_out != "" ||
+    android_res_out != "" ||
+    kt_out != "" ||
+    mbt_out != "" ||
+    ts_out != "",
+    "specify at least one of --apple-lproj, --xcstrings, --swift, --android-res, --kotlin, --mbt, or --ts (or --audit-only)",
+  )
+  if apple_lproj_out != "" {
+    for pair in @i18n.emit_apple_lproj(spec) {
+      let path = @lib.join_path(
+        apple_lproj_out,
+        "\{pair.0}.lproj/Localizable.strings",
+      )
+      write_or_check_output(path, pair.1, check_only, tool_label="i18n")
+    }
+  }
+  if xcstrings_out != "" {
+    write_or_check_output(
+      xcstrings_out,
+      @i18n.emit_xcstrings(spec),
+      check_only,
+      tool_label="i18n",
+    )
+  }
+  if swift_out != "" {
+    write_or_check_output(
+      swift_out,
+      @i18n.emit_swift(spec),
+      check_only,
+      tool_label="i18n",
+    )
+  }
+  if android_res_out != "" {
+    for pair in @i18n.emit_android_res(spec) {
+      let path = @lib.join_path(android_res_out, "\{pair.0}/strings.xml")
+      write_or_check_output(path, pair.1, check_only, tool_label="i18n")
+    }
+  }
+  if kt_out != "" {
+    let kt_pkg = opt_value(matches, "kotlin-package")
+    let android_pkg = opt_value(matches, "android-package")
+    let content = match (kt_pkg, android_pkg) {
+      ("", "") => @i18n.emit_kotlin(spec)
+      ("", ap) => @i18n.emit_kotlin(spec, android_package=ap)
+      (kp, "") => @i18n.emit_kotlin(spec, package_name=kp)
+      (kp, ap) => @i18n.emit_kotlin(spec, package_name=kp, android_package=ap)
+    }
+    write_or_check_output(kt_out, content, check_only, tool_label="i18n")
+  }
+  if mbt_out != "" {
+    write_or_check_output(
+      mbt_out,
+      @i18n.emit_moonbit(spec),
+      check_only,
+      tool_label="i18n",
+    )
+  }
+  if ts_out != "" {
+    write_or_check_output(
+      ts_out,
+      @i18n.emit_ts(spec),
+      check_only,
+      tool_label="i18n",
+    )
+  }
+}
+
+///|
 async fn run_script(
   root : String,
   script_rel : String,
@@ -593,18 +696,40 @@ async fn main {
     about="Audit WCAG contrast and emit CSS, SwiftUI, Compose Kotlin, TypeScript, and MoonBit design tokens",
     arg_required_else_help=true,
   )
+  let i18n_cmd = @argparse.Command(
+    "i18n",
+    flags=[
+      @argparse.FlagArg("check", long="check"),
+      @argparse.FlagArg("audit-only", long="audit-only"),
+    ],
+    options=[
+      @argparse.OptionArg("apple-lproj", long="apple-lproj"),
+      @argparse.OptionArg("xcstrings", long="xcstrings"),
+      @argparse.OptionArg("swift", long="swift"),
+      @argparse.OptionArg("android-res", long="android-res"),
+      @argparse.OptionArg("kotlin", long="kotlin"),
+      @argparse.OptionArg("kotlin-package", long="kotlin-package"),
+      @argparse.OptionArg("android-package", long="android-package"),
+      @argparse.OptionArg("mbt", long="mbt"),
+      @argparse.OptionArg("ts", long="ts"),
+    ],
+    positionals=[@argparse.PositionArg("strings")],
+    about="Audit localization completeness and emit Apple .lproj/xcstrings/Swift, Android strings.xml/Kotlin, MoonBit, and TypeScript i18n bindings",
+    arg_required_else_help=true,
+  )
   let root_cmd = @argparse.Command(
     "dengui",
     subcommands=[
-      codegen_cmd, tokens_cmd, build_cmd, drive_cmd, new_cmd, smoke_cmd,
+      codegen_cmd, tokens_cmd, i18n_cmd, build_cmd, drive_cmd, new_cmd, smoke_cmd,
     ],
-    about="Unified CLI for dengui v2 (codegen, tokens, build, drive, new, smoke)",
+    about="Unified CLI for dengui v2 (codegen, tokens, i18n, build, drive, new, smoke)",
     subcommand_required=true,
   )
   let matches = root_cmd.parse()
   match matches.subcommand {
     Some(("codegen", sub)) => run_codegen(sub)
     Some(("tokens", sub)) => run_tokens(sub)
+    Some(("i18n", sub)) => run_i18n(sub)
     Some(("build", sub)) => run_build(sub)
     Some(("drive", sub)) => run_drive(sub)
     Some(("new", sub)) => run_new(sub)
