@@ -410,3 +410,24 @@ test "empty entries spec emits valid outputs without unused imports or empty enu
   let ts = @i18n.emit_ts(spec)
   assert_true(ts.contains("export type EmptyI18nKey = never;"))
 }
+
+///|
+test "L10n resolve helpers are emitted for dynamic UiText lookup" {
+  let raw =
+    #|{
+    #|  "name": "Dyn",
+    #|  "default_locale": "en",
+    #|  "locales": ["en"],
+    #|  "entries": [
+    #|    { "key": "nav.inbox", "values": { "en": "Messages" } },
+    #|    { "key": "chat.unread", "values": { "en": "{count} unread" }, "params": [{ "name": "count", "type": "int" }] }
+    #|  ]
+    #|}
+  let spec = must_parse_strings(raw)
+  let swift = @i18n.emit_swift(spec)
+  assert_true(swift.contains("static func resolve(_ key: String, args: [String: String] = [:]) -> String"))
+  let kt = @i18n.emit_kotlin(spec, package_name="com.example.dyn.generated")
+  assert_true(kt.contains("fun resolve(context: Context, key: String, args: Map<String, String> = emptyMap()): String"))
+  assert_true(kt.contains("\"nav.inbox\" -> context.getString(R.string.nav_inbox)"))
+  assert_true(kt.contains("\"chat.unread\" -> context.getString(R.string.chat_unread, (args[\"count\"]?.toIntOrNull() ?: 0))"))
+}

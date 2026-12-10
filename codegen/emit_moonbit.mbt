@@ -23,7 +23,7 @@ fn mbt_type(ty : FieldType) -> String {
 }
 
 ///|
-fn mbt_json_expr(ty : FieldType, expr : String, depth : Int) -> String {
+fn mbt_json_expr(ty : FieldType, expr : String, depth : Int32) -> String {
   match ty {
     TString => "Json::string(\{expr})"
     TInt => "Json::number(\{expr}.to_double())"
@@ -32,7 +32,7 @@ fn mbt_json_expr(ty : FieldType, expr : String, depth : Int) -> String {
     TOptional(inner) => {
       let v = if depth == 0 { "v" } else { "v" + depth.to_string() }
       let inner_json = mbt_json_expr(inner, v, depth + 1)
-      "match \{expr} { Some(\{v}) => \{inner_json}; None => Json::null() }"
+      "match \{expr} { Option::Some(\{v}) => \{inner_json}; Option::None => Json::null() }"
     }
     TArray(inner) => {
       let item = if depth == 0 { "item" } else { "item" + depth.to_string() }
@@ -49,22 +49,22 @@ fn mbt_decode_value_expr(
   ty : FieldType,
   val_expr : String,
   label : String,
-  depth : Int,
+  depth : Int32,
 ) -> String {
   match ty {
     TString =>
-      "match \{val_expr} { String(v) => v; _ => return Err(\"expected string \{label}\") }"
+      "match \{val_expr} { String(v) => v; _ => return Result::Err(\"expected string \{label}\") }"
     TInt =>
-      "match \{val_expr} { Number(n, ..) => n.to_int(); _ => return Err(\"expected int \{label}\") }"
+      "match \{val_expr} { Number(n, ..) => n.to_int(); _ => return Result::Err(\"expected int \{label}\") }"
     TDouble =>
-      "match \{val_expr} { Number(n, ..) => n; _ => return Err(\"expected number \{label}\") }"
+      "match \{val_expr} { Number(n, ..) => n; _ => return Result::Err(\"expected number \{label}\") }"
     TBool =>
-      "match \{val_expr} { True => true; False => false; _ => return Err(\"expected bool \{label}\") }"
+      "match \{val_expr} { True => true; False => false; _ => return Result::Err(\"expected bool \{label}\") }"
     TNamed(name) =>
       if is_mbt_enum_name(schema, name) {
-        "match \{val_expr} { String(s) => match \{name}::from_wire(s) { Some(v) => v; None => return Err(\"invalid \{label}\") }; _ => return Err(\"expected \{label}\") }"
+        "match \{val_expr} { String(s) => match \{name}::from_wire(s) { Option::Some(v) => v; Option::None => return Result::Err(\"invalid \{label}\") }; _ => return Result::Err(\"expected \{label}\") }"
       } else {
-        "match \{name}::from_json_value(\{val_expr}) { Ok(v) => v; Err(e) => return Err(\"\{label}: \" + e) }"
+        "match \{name}::from_json_value(\{val_expr}) { Result::Ok(v) => v; Result::Err(e) => return Result::Err(\"\{label}: \" + e) }"
       }
     TOptional(inner) => {
       let v_var = "v" + depth.to_string()
@@ -75,7 +75,7 @@ fn mbt_decode_value_expr(
         label,
         depth + 1,
       )
-      "match \{val_expr} { Null => None; \{v_var} => Some(\{inner_dec}) }"
+      "match \{val_expr} { Null => Option::None; \{v_var} => Option::Some(\{inner_dec}) }"
     }
     TArray(inner) => {
       let items_var = "items" + depth.to_string()
@@ -88,7 +88,7 @@ fn mbt_decode_value_expr(
         label + "[]",
         depth + 1,
       )
-      "match \{val_expr} { Array(\{items_var}) => { let \{out_var} : Array[\{mbt_type(inner)}] = []; for \{elem_var} in \{items_var} { \{out_var}.push(\{inner_dec}) }; \{out_var} }; _ => return Err(\"expected array \{label}\") }"
+      "match \{val_expr} { Array(\{items_var}) => { let \{out_var} : Array[\{mbt_type(inner)}] = []; for \{elem_var} in \{items_var} { \{out_var}.push(\{inner_dec}) }; \{out_var} }; _ => return Result::Err(\"expected array \{label}\") }"
     }
   }
 }
@@ -103,11 +103,11 @@ fn mbt_decode_field_expr(
   match ty {
     TOptional(inner) => {
       let inner_dec = mbt_decode_value_expr(schema, inner, "raw_v", label, 0)
-      "match \{raw_expr} { None | Some(Null) => None; Some(raw_v) => Some(\{inner_dec}) }"
+      "match \{raw_expr} { Option::None | Option::Some(Null) => Option::None; Option::Some(raw_v) => Option::Some(\{inner_dec}) }"
     }
     _ => {
       let val_dec = mbt_decode_value_expr(schema, ty, "raw_v", label, 0)
-      "match \{raw_expr} { Some(raw_v) => \{val_dec}; None => return Err(\"missing \{label}\") }"
+      "match \{raw_expr} { Option::Some(raw_v) => \{val_dec}; Option::None => return Result::Err(\"missing \{label}\") }"
     }
   }
 }
@@ -128,10 +128,10 @@ pub fn emit_moonbit(schema : AppSchema) -> String {
     out = out +
       "  }\n}\n\n///|\npub fn \{e.name}::from_wire(s : String) -> \{e.name}? {\n  match s {\n"
     for c in e.cases {
-      out = out + "    \"\{c}\" => Some(\{to_pascal_case(c)})\n"
+      out = out + "    \"\{c}\" => Option::Some(\{to_pascal_case(c)})\n"
     }
     out = out +
-      "    _ => None\n  }\n}\n\n///|\npub fn \{e.name}::to_json_value(self : \{e.name}) -> Json {\n  Json::string(self.to_wire())\n}\n\n"
+      "    _ => Option::None\n  }\n}\n\n///|\npub fn \{e.name}::to_json_value(self : \{e.name}) -> Json {\n  Json::string(self.to_wire())\n}\n\n"
   }
   for s in schema.structs {
     out = out + "///|\n#derive(Eq, Debug)\npub(all) struct \{s.name} {\n"
@@ -147,7 +147,7 @@ pub fn emit_moonbit(schema : AppSchema) -> String {
     out = out +
       "  })\n}\n\n///|\npub fn \{s.name}::from_json_value(json : Json) -> Result[\{s.name}, String] {\n"
     out = out +
-      "  guard json is Object(obj) else { return Err(\"expected \{s.name} object\") }\n"
+      "  guard json is Object(obj) else { return Result::Err(\"expected \{s.name} object\") }\n"
     for f in s.fields {
       let lookup = "obj.get(\"" + f.name + "\")"
       let label = s.name + "." + f.name
@@ -155,10 +155,10 @@ pub fn emit_moonbit(schema : AppSchema) -> String {
       out = out + "  let \{f.name} = \{dec}\n"
     }
     if s.fields.length() == 0 {
-      out = out + "  Ok(\{s.name}::{})\n}\n\n"
+      out = out + "  Result::Ok(\{s.name}::{})\n}\n\n"
     } else {
       let field_names = s.fields.map(fn(f) { f.name }).join(", ")
-      out = out + "  Ok({ \{field_names}, })\n}\n\n"
+      out = out + "  Result::Ok({ \{field_names}, })\n}\n\n"
     }
   }
   let vm_name = schema.name + "ViewModel"
@@ -192,28 +192,27 @@ pub fn emit_moonbit(schema : AppSchema) -> String {
     out = out +
       "}\n\n///|\npub fn \{fn_prefix}_decode_event(json : Json) -> Result[\{ev_name}, String] {\n"
     out = out +
-      "  guard json is Object(obj) else { return Err(\"event must be a JSON object\") }\n"
+      "  guard json is Object(obj) else { return Result::Err(\"event must be a JSON object\") }\n"
     out = out +
-      "  let kind = match obj.get(\"type\") {\n    Some(String(s)) => s\n    _ => return Err(\"missing event type\")\n  }\n"
+      "  let kind = match obj.get(\"type\") {\n    Option::Some(String(s)) => s\n    _ => return Result::Err(\"missing event type\")\n  }\n"
     out = out + "  match kind {\n"
     for ev in schema.events {
       let cname = to_pascal_case(ev.name)
-      out = out + "    \"\{ev.name}\" => {\n"
-      for f in ev.fields {
-        let lookup = "obj.get(\"" + f.name + "\")"
-        let label = ev.name + "." + f.name
-        let decode_expr = mbt_decode_field_expr(schema, f.ty, lookup, label)
-        out = out + "      let \{f.name} = \{decode_expr}\n"
-      }
       if ev.fields.length() == 0 {
-        out = out + "      Ok(\{cname})\n"
+        out = out + "    \"\{ev.name}\" => Result::Ok(\{cname})\n"
       } else {
+        out = out + "    \"\{ev.name}\" => {\n"
+        for f in ev.fields {
+          let lookup = "obj.get(\"" + f.name + "\")"
+          let label = ev.name + "." + f.name
+          let decode_expr = mbt_decode_field_expr(schema, f.ty, lookup, label)
+          out = out + "      let \{f.name} = \{decode_expr}\n"
+        }
         let args = ev.fields.map(fn(f) { "\{f.name}~" }).join(", ")
-        out = out + "      Ok(\{cname}(\{args}))\n"
+        out = out + "      Result::Ok(\{cname}(\{args}))\n    }\n"
       }
-      out = out + "    }\n"
     }
-    out = out + "    other => Err(\"unknown event: \" + other)\n  }\n}\n"
+    out = out + "    other => Result::Err(\"unknown event: \" + other)\n  }\n}\n"
   }
   out
 }

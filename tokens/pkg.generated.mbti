@@ -53,6 +53,7 @@ pub(all) struct ColorToken {
   value : ColorValue
   ios : String?
   android : String?
+  platform_contrast_acknowledged : Bool
   doc : String?
 }
 

@@ -1,5 +1,8 @@
 import Foundation
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 #if canImport(DenguiBridge)
 import DenguiBridge
 #endif
@@ -141,14 +144,20 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
     guard size.width > 0, size.height > 0 else { return }
     #if os(macOS)
     let osName = "macos"
+    let fontScale = 1.0
     #else
     let osName = "ios"
+    let rawScale = Double(UIFontMetrics.default.scaledValue(for: 100.0)) / 100.0
+    let fontScale = rawScale > 0 ? rawScale : 1.0
     #endif
+    let nowMs = Double(Int64(Date().timeIntervalSince1970 * 1000.0))
     let lang = Locale.current.language.languageCode?.identifier ?? Locale.current.identifier
     setEnvironment([
       "viewport_width": .number(Double(size.width)),
       "viewport_height": .number(Double(size.height)),
       "scale": .number(scale > 0 ? scale : 1.0),
+      "font_scale": .number(fontScale),
+      "now_ms": .number(nowMs),
       "lifecycle": .string(lifecycle),
       "os": .string(osName),
       "host": .string("swiftui"),

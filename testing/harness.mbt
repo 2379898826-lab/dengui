@@ -41,7 +41,11 @@ fn[Model, Event] TestApp::record_step(
   }
   for eff in step.effects {
     if has_db_migrate &&
-      (eff.kind == "db.query" || eff.kind == "db.exec" || eff.kind == "db.batch") {
+      (
+        eff.kind == "db.query" ||
+        eff.kind == "db.exec" ||
+        eff.kind == "db.batch"
+      ) {
       self.violations.push(
         "concurrent db.migrate with \{eff.kind} at rev=\{step.rev}; chain sequentially with Effect::then_effect or effect_sequence",
       )

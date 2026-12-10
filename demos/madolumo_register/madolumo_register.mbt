@@ -387,7 +387,9 @@ fn dispatch_send_code(
       on_result=Some(fn(res) { Some(SendCodeResult(req_seq, res)) }),
     )
     .with_key(signin_request_key)
-    .with_timeout(signin_deadline_ms, fn() { Some(SigninDeadlineFired(req_seq)) })
+    .with_timeout(signin_deadline_ms, fn() {
+      Some(SigninDeadlineFired(req_seq))
+    })
   @core.with_effect(next, send_eff)
 }
 
@@ -418,7 +420,9 @@ fn dispatch_verify_code(
       on_result=Some(fn(res) { Some(VerifyCodeResult(req_seq, res)) }),
     )
     .with_key(signin_request_key)
-    .with_timeout(signin_deadline_ms, fn() { Some(SigninDeadlineFired(req_seq)) })
+    .with_timeout(signin_deadline_ms, fn() {
+      Some(SigninDeadlineFired(req_seq))
+    })
   @core.with_effect(next, verify_eff)
 }
 

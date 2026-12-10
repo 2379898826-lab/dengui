@@ -159,10 +159,15 @@ test "mid-session trace_start checkpoints state and replay detects rev mismatche
 
   let started = parse_obj(core.debug_command("{\"cmd\":\"trace_start\"}"))
   assert_eq(started.get("from_initial"), Some(Json::boolean(false)))
-  assert_eq(started.get("start_rev"), Some(Json::number(core.rev().to_double())))
+  assert_eq(
+    started.get("start_rev"),
+    Some(Json::number(core.rev().to_double())),
+  )
 
   // Resolve pre-existing effect id=1 and add one more item during trace
-  ignore(core.debug_command("{\"cmd\":\"resolve\",\"id\":1,\"result\":\"mid\"}"))
+  ignore(
+    core.debug_command("{\"cmd\":\"resolve\",\"id\":1,\"result\":\"mid\"}"),
+  )
   ignore(
     core.debug_command(
       "{\"cmd\":\"dispatch\",\"event\":{\"type\":\"add\",\"text\":\"post\"}}",

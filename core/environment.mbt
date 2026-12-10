@@ -24,6 +24,7 @@ pub(all) struct Environment {
   os : String
   host : String
   locale : String
+  now_ms : Int64
 }
 
 ///|
@@ -47,6 +48,7 @@ pub fn Environment::default() -> Environment {
     os: "",
     host: "",
     locale: "",
+    now_ms: 0L,
   }
 }
 
@@ -191,6 +193,10 @@ pub fn parse_environment(json : String) -> Environment {
     os: env_string(obj, "os").unwrap_or(""),
     host: env_string(obj, "host").unwrap_or(""),
     locale: env_string(obj, "locale").unwrap_or(""),
+    now_ms: match env_number(obj, "now_ms") {
+      Some(n) => n.to_int64()
+      None => 0L
+    },
   }
 }
 
@@ -215,6 +221,7 @@ pub fn Environment::to_json_value(self : Environment) -> Json {
     "os": Json::string(self.os),
     "host": Json::string(self.host),
     "locale": Json::string(self.locale),
+    "now_ms": Json::number(self.now_ms.to_double()),
     "compact": Json::boolean(self.is_compact()),
   })
 }

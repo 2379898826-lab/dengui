@@ -8,9 +8,13 @@ import {
 // Values
 pub fn emit_kotlin(AppSchema, package_name? : String) -> String
 
+pub fn emit_kotlin_compose(AppSchema, package_name? : String) -> String
+
 pub fn emit_moonbit(AppSchema) -> String
 
 pub fn emit_swift(AppSchema) -> String
+
+pub fn emit_swift_store(AppSchema) -> String
 
 pub fn emit_ts(AppSchema) -> String
 

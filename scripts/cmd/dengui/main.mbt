@@ -51,7 +51,31 @@ async fn write_or_check_output(
 }
 
 ///|
+async fn format_mbt_with_moon_fmt(root : String, content : String) -> String {
+  let tmp_path = "/tmp/dengui_codegen_fmt.mbtx"
+  @fs.write_text(tmp_path, content)
+  let res = @process.run(
+    "moon",
+    ["fmt", "-q", tmp_path],
+    cwd=root,
+    accepted_exit_code=fn(_) { true },
+  )
+  let formatted = if res.exit_code == 0 && @fs.exists(tmp_path) {
+    @fs.read_text(tmp_path)
+  } else {
+    content
+  }
+  if @fs.exists(tmp_path) {
+    @fs.remove(tmp_path) catch {
+      _ => ()
+    }
+  }
+  formatted
+}
+
+///|
 async fn run_codegen(matches : @argparse.Matches) -> Unit {
+  let root = @env.current_dir().unwrap_or(".")
   let schema_path = opt_value(matches, "schema")
   require(schema_path != "", "missing schema path")
   let check_only = flag_set(matches, "check")
@@ -61,21 +85,39 @@ async fn run_codegen(matches : @argparse.Matches) -> Unit {
     Err(e) => fail("schema error in \{schema_path}: \{e}")
   }
   let swift_out = opt_value(matches, "swift")
+  let swift_store_out = opt_value(matches, "swift-store")
   let ts_out = opt_value(matches, "ts")
   let mbt_out = opt_value(matches, "mbt")
   let kt_out = opt_value(matches, "kotlin")
+  let kt_compose_out = opt_value(matches, "kotlin-compose")
   require(
-    swift_out != "" || ts_out != "" || mbt_out != "" || kt_out != "",
-    "specify at least one of --swift, --ts, --mbt, or --kotlin",
+    swift_out != "" ||
+    swift_store_out != "" ||
+    ts_out != "" ||
+    mbt_out != "" ||
+    kt_out != "" ||
+    kt_compose_out != "",
+    "specify at least one of --swift, --swift-store, --ts, --mbt, --kotlin, or --kotlin-compose",
   )
   if swift_out != "" {
     write_or_check_output(swift_out, @codegen.emit_swift(schema), check_only)
+  }
+  if swift_store_out != "" {
+    write_or_check_output(
+      swift_store_out,
+      @codegen.emit_swift_store(schema),
+      check_only,
+    )
   }
   if ts_out != "" {
     write_or_check_output(ts_out, @codegen.emit_ts(schema), check_only)
   }
   if mbt_out != "" {
-    write_or_check_output(mbt_out, @codegen.emit_moonbit(schema), check_only)
+    let mbt_content = format_mbt_with_moon_fmt(
+      root,
+      @codegen.emit_moonbit(schema),
+    )
+    write_or_check_output(mbt_out, mbt_content, check_only)
   }
   if kt_out != "" {
     let kt_pkg = opt_value(matches, "kotlin-package")
@@ -85,6 +127,15 @@ async fn run_codegen(matches : @argparse.Matches) -> Unit {
       @codegen.emit_kotlin(schema)
     }
     write_or_check_output(kt_out, content, check_only)
+  }
+  if kt_compose_out != "" {
+    let kt_pkg = opt_value(matches, "kotlin-package")
+    let content = if kt_pkg != "" {
+      @codegen.emit_kotlin_compose(schema, package_name=kt_pkg)
+    } else {
+      @codegen.emit_kotlin_compose(schema)
+    }
+    write_or_check_output(kt_compose_out, content, check_only)
   }
 }
 
@@ -626,9 +677,11 @@ async fn main {
     flags=[@argparse.FlagArg("check", long="check")],
     options=[
       @argparse.OptionArg("swift", long="swift"),
+      @argparse.OptionArg("swift-store", long="swift-store"),
       @argparse.OptionArg("ts", long="ts"),
       @argparse.OptionArg("mbt", long="mbt"),
       @argparse.OptionArg("kotlin", long="kotlin"),
+      @argparse.OptionArg("kotlin-compose", long="kotlin-compose"),
       @argparse.OptionArg("kotlin-package", long="kotlin-package"),
     ],
     positionals=[@argparse.PositionArg("schema")],

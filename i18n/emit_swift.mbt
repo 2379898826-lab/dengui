@@ -217,12 +217,21 @@ pub fn emit_swift(spec : StringSpec) -> String {
   buf.write_string("import Foundation\n\n")
   buf.write_string("enum L10n {\n")
   emit_swift_ns_node(root, spec.default_locale, "  ", buf)
+  buf.write_string(
+    "  static func resolve(_ key: String, args: [String: String] = [:]) -> String {\n",
+  )
+  buf.write_string(
+    "    let raw = Bundle.main.localizedString(forKey: key, value: key, table: nil)\n",
+  )
+  buf.write_string("    if args.isEmpty { return raw }\n")
+  buf.write_string("    return denguiInterpolate(raw, args)\n")
+  buf.write_string("  }\n")
   buf.write_string("}\n")
   let alias_name = to_pascal_case(spec.name) + "L10n"
   if alias_name != "L10n" {
     buf.write_string("\ntypealias \{alias_name} = L10n\n")
   }
-  if has_any_params(spec) {
+  if spec.entries.length() > 0 || has_any_params(spec) {
     buf.write_string(
       (
         #|

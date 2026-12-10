@@ -389,3 +389,38 @@ test "audit_token_warnings flags unchecked ink tokens, partial modes, and platfo
     warnings[4].contains("ios='system:secondarySystemBackground'"),
   )
 }
+
+///|
+test "platform_contrast_acknowledged suppresses expected system/m3 override warnings" {
+  let raw =
+    #|{
+    #|  "name": "AckDemo",
+    #|  "css_prefix": "ack",
+    #|  "colors": [
+    #|    {
+    #|      "group": "ink",
+    #|      "tokens": [
+    #|        { "name": "primary", "light": "#000000", "dark": "#FFFFFF", "ios": "system:label", "android": "m3:onSurface", "platform_contrast_acknowledged": true },
+    #|        { "name": "danger", "light": "#C9241B", "dark": "#FF6961", "android": "m3:error" }
+    #|      ]
+    #|    },
+    #|    {
+    #|      "group": "surface",
+    #|      "tokens": [
+    #|        { "name": "page", "light": "#F2F2F7", "dark": "#000000", "ios": "system:systemGroupedBackground", "platform_contrast_acknowledged": true }
+    #|      ]
+    #|    }
+    #|  ],
+    #|  "contrast_checks": [
+    #|    { "fg": "ink.primary", "bg": "surface.page", "mode": "both", "min_ratio": 4.5 },
+    #|    { "fg": "ink.danger", "bg": "surface.page", "mode": "both", "min_ratio": 4.5 }
+    #|  ]
+    #|}
+  guard @tokens.parse_tokens(raw) is Ok(spec) else {
+    fail("expected acknowledged tokens spec to parse")
+  }
+  assert_true(@tokens.audit_tokens(spec) is Ok(_))
+  let warnings = @tokens.audit_token_warnings(spec)
+  assert_eq(warnings.length(), 1)
+  assert_true(warnings[0].contains("'ink.danger'"))
+}

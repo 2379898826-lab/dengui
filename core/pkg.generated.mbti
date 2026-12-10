@@ -170,6 +170,7 @@ pub(all) struct Environment {
   os : String
   host : String
   locale : String
+  now_ms : Int64
 }
 pub fn Environment::default() -> Self
 pub fn Environment::equal(Self, Self) -> Bool

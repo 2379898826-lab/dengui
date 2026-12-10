@@ -336,7 +336,14 @@ pub fn[Event] effect(
   payload : Json,
   on_result~ : ((Json) -> Event?)? = None,
 ) -> Effect[Event] {
-  { kind, payload, on_result, cancel_key: None, timeout: None, next_effect: None, }
+  {
+    kind,
+    payload,
+    on_result,
+    cancel_key: None,
+    timeout: None,
+    next_effect: None,
+  }
 }
 
 ///|

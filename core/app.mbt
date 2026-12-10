@@ -428,7 +428,9 @@ fn[Model, Event] Core::materialize_effects(
             linked_parent_id: None,
             next_effect: eff.next_effect,
           }
-          let timer_payload = Json::object({ "ms": Json::number(ms.to_double()) })
+          let timer_payload = Json::object({
+            "ms": Json::number(ms.to_double()),
+          })
           self.pending[timer_id] = {
             id: timer_id,
             kind: "timer.after",

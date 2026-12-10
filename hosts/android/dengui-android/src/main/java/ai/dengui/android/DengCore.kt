@@ -195,6 +195,8 @@ class DengCore<VM>(
         .put("viewport_width", widthDp)
         .put("viewport_height", heightDp)
         .put("scale", metrics.density.toDouble())
+        .put("font_scale", context.resources.configuration.fontScale.toDouble())
+        .put("now_ms", System.currentTimeMillis().toDouble())
         .put("color_scheme", if (night) "dark" else "light")
         .put("lifecycle", lifecycle)
         .put("locale", Locale.getDefault().toLanguageTag()),

@@ -22,6 +22,7 @@ pub(all) struct ColorToken {
   value : ColorValue
   ios : String?
   android : String?
+  platform_contrast_acknowledged : Bool
   doc : String?
 }
 
@@ -492,7 +493,24 @@ fn parse_colors(root : Map[String, Json]) -> Result[Array[ColorGroup], String] {
         Ok(v) => v
         Err(e) => return Err(e)
       }
-      tokens.push({ name, value, ios, android, doc, })
+      let platform_contrast_acknowledged = match
+        tobj.get("platform_contrast_acknowledged") {
+        None => false
+        Some(True) => true
+        Some(False) => false
+        _ =>
+          return Err(
+            "\{ctx}.platform_contrast_acknowledged must be a boolean",
+          )
+      }
+      tokens.push({
+        name,
+        value,
+        ios,
+        android,
+        platform_contrast_acknowledged,
+        doc,
+      })
     }
     groups.push({ group, tokens, })
   }

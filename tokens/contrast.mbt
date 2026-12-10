@@ -222,7 +222,8 @@ pub fn audit_token_warnings(spec : TokenSpec) -> Array[String] {
           )
         }
       }
-      if g.group == "ink" || checked_names.contains(qname) {
+      if (g.group == "ink" || checked_names.contains(qname)) &&
+        !t.platform_contrast_acknowledged {
         let overrides : Array[String] = []
         match t.ios {
           Some(v) => overrides.push("ios='\{v}'")

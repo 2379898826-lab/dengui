@@ -144,7 +144,8 @@ fn prop_kotlin_companion_enum_never_collides(seed : (String, String)) -> Bool {
       return false
     }
   }
-  kt.contains("  companion object ") && kt.contains("    fun fromWire(raw: String): RoleKind?")
+  kt.contains("  companion object ") &&
+  kt.contains("    fun fromWire(raw: String): RoleKind?")
 }
 
 ///|

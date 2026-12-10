@@ -349,18 +349,15 @@ pub fn realtime_update(
       } else {
         let seq = m.heartbeat_seq + 1
         let timeout_ms = safe_liveness_timeout_ms(m.config)
-        @core.with_effects(
-          { ..m, awaiting_pong: true, heartbeat_seq: seq, },
-          [
-            @core.effect_ws_send(
-              m.config.sub_key,
-              heartbeat_payload_with_seq(m.config.heartbeat_payload, seq),
-            ),
-            @core.effect_debounce(liveness_key(m), timeout_ms, fn() {
-              Some(LivenessTimeoutSeq(seq))
-            }),
-          ],
-        )
+        @core.with_effects({ ..m, awaiting_pong: true, heartbeat_seq: seq, }, [
+          @core.effect_ws_send(
+            m.config.sub_key,
+            heartbeat_payload_with_seq(m.config.heartbeat_payload, seq),
+          ),
+          @core.effect_debounce(liveness_key(m), timeout_ms, fn() {
+            Some(LivenessTimeoutSeq(seq))
+          }),
+        ])
       }
     PongReceived =>
       if m.awaiting_pong {

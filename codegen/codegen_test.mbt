@@ -95,7 +95,7 @@ test "parse_schema and emitters generate valid Swift, TS, and MoonBit bindings" 
       "pub fn todo_decode_event(json : Json) -> Result[TodoEvent, String]",
     ),
   )
-  assert_true(mbt.contains("Ok(EditDraft(text~))"))
+  assert_true(mbt.contains("Result::Ok(EditDraft(text~))"))
 
   let kt = @codegen.emit_kotlin(schema, package_name="com.example.todo")
   assert_true(kt.contains("package com.example.todo"))
@@ -204,7 +204,11 @@ test "emit_kotlin avoids Companion collision when enum has companion case and re
   assert_true(kt.contains("  Companion(\"companion\"),\n"))
   assert_true(kt.contains("  companion object Wire {\n"))
   assert_true(kt.contains("  companion object WireCodec1 {\n"))
-  assert_false(kt.contains("enum class ConversationKind(val wireValue: String) {\n  Companion(\"companion\"),\n  Person(\"person\"),\n  Group(\"group\");\n  companion object {\n"))
+  assert_false(
+    kt.contains(
+      "enum class ConversationKind(val wireValue: String) {\n  Companion(\"companion\"),\n  Person(\"person\"),\n  Group(\"group\");\n  companion object {\n",
+    ),
+  )
 
   // Duplicate PascalCase identifier in same enum is rejected cleanly
   assert_true(
@@ -219,4 +223,49 @@ test "emit_kotlin avoids Companion collision when enum has companion case and re
     )
     is Err(_),
   )
+}
+
+///|
+test "emit_moonbit qualifies Option/Result and swift_store/kotlin_compose emit valid wrappers" {
+  let raw =
+    #|{
+    #|  "name": "Safe",
+    #|  "enums": [
+    #|    { "name": "Status", "cases": ["none", "some", "ok", "err"] }
+    #|  ],
+    #|  "structs": [
+    #|    {
+    #|      "name": "HeaderSlice",
+    #|      "fields": [
+    #|        { "name": "status", "type": "Status" },
+    #|        { "name": "note", "type": "optional<string>" }
+    #|      ]
+    #|    }
+    #|  ],
+    #|  "view_model": [
+    #|    { "name": "header", "type": "HeaderSlice" }
+    #|  ],
+    #|  "events": [
+    #|    { "name": "ping", "fields": [] }
+    #|  ]
+    #|}
+  guard @codegen.parse_schema(raw) is Ok(schema) else {
+    fail("expected schema with none/some/ok/err enum cases to parse")
+  }
+  let mbt = @codegen.emit_moonbit(schema)
+  assert_true(mbt.contains("Option::None"))
+  assert_true(mbt.contains("Option::Some("))
+  assert_true(mbt.contains("Result::Ok("))
+  assert_true(mbt.contains("Result::Err("))
+
+  let store = @codegen.emit_swift_store(schema)
+  assert_true(store.contains("final class SafeStore: ObservableObject"))
+  assert_true(store.contains("let header: SliceBox<HeaderSlice>"))
+  assert_true(store.contains("func dispatch(_ event: SafeEvent)"))
+
+  let compose = @codegen.emit_kotlin_compose(schema, package_name="com.example.safe")
+  assert_true(compose.contains("package com.example.safe"))
+  assert_true(compose.contains("data class SafeSlices("))
+  assert_true(compose.contains("fun rememberSafeSlices(core: DengCore<SafeViewModel>): SafeSlices"))
+  assert_true(compose.contains("core.sliceFlow(\"header\", HeaderSlice.Empty, HeaderSlice::fromJson)"))
 }

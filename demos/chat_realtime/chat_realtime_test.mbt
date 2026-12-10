@@ -259,7 +259,10 @@ test "chat_realtime failed migration marks hydrated without issuing db.query" {
   app.assert_emitted("db.migrate")
   app.resolve_effect(
     "db.migrate",
-    Json::object({ "ok": Json::boolean(false), "error": Json::string("io error") }),
+    Json::object({
+      "ok": Json::boolean(false),
+      "error": Json::string("io error"),
+    }),
   )
   app.assert_settled()
   assert_true(app.model().hydrated)

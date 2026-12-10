@@ -152,12 +152,14 @@ test "correlated effect resolution, stale ids, and chained effects" {
 ///|
 test "environment parsing supports flat and nested dialects" {
   let flat = @core.parse_environment(
-    "{\"viewport_width\":390,\"viewport_height\":844,\"scale\":3,\"safe_area_top\":47,\"safe_area_bottom\":34,\"color_scheme\":\"dark\",\"horizontal_size_class\":\"compact\",\"os\":\"ios\",\"host\":\"swiftui\"}",
+    "{\"viewport_width\":390,\"viewport_height\":844,\"scale\":3,\"font_scale\":1.25,\"now_ms\":1733800000123,\"safe_area_top\":47,\"safe_area_bottom\":34,\"color_scheme\":\"dark\",\"horizontal_size_class\":\"compact\",\"os\":\"ios\",\"host\":\"swiftui\"}",
   )
   assert_eq(flat.safe_width(), 390.0)
   assert_eq(flat.safe_height(), 763.0)
   assert_true(flat.is_compact())
   assert_eq(flat.color_scheme, "dark")
+  assert_eq(flat.font_scale, 1.25)
+  assert_eq(flat.now_ms, 1733800000123L)
 
   let nested = @core.parse_environment(
     "{\"screen\":{\"width\":1200,\"height\":800,\"scale\":2},\"safe_area\":{\"top\":24,\"bottom\":0,\"left\":0,\"right\":0},\"keyboard\":{\"visible\":true,\"bottom_inset\":280},\"scene_phase\":\"active\"}",
@@ -404,8 +406,7 @@ test "Effect::then_effect, effect_sequence, map, and prefix_key enforce strict s
           next.push(s)
           @core.pure(next)
         }
-        CancelReq =>
-          @core.with_effect(log, @core.effect_cancel_key("seq_key"))
+        CancelReq => @core.with_effect(log, @core.effect_cancel_key("seq_key"))
         _ => @core.pure(log)
       }
     },
@@ -449,7 +450,9 @@ test "Effect::then_effect, effect_sequence, map, and prefix_key enforce strict s
   assert_true(
     (@core.effect_sequence([]) : @core.Effect[SeqTimeoutEvent]?) is None,
   )
-  let base : @core.Effect[Int32] = @core.effect_storage_get("k", fn(_) { Some(1) })
+  let base : @core.Effect[Int32] = @core.effect_storage_get("k", fn(_) {
+      Some(1)
+    })
     .with_key("k")
     .with_timeout(100, fn() { Some(2) })
     .then_effect(fn(_) {
