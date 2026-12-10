@@ -1,0 +1,518 @@
+///| JSON serialization and deserialization for `UiItem`, `UiSection`, `UiSheet`, and `UiScreen`.
+
+///|
+pub fn UiItem::to_json_value(self : UiItem) -> Json {
+  match self {
+    Hero(h) =>
+      Json::object({ "kind": Json::string("hero"), "hero": h.to_json_value() })
+    Row(id~, title~, subtitle~, value~, icon~, avatar_seed~, tone~) =>
+      Json::object({
+        "kind": Json::string("row"),
+        "id": Json::string(id),
+        "title": title.to_json_value(),
+        "subtitle": opt_text_to_json(subtitle),
+        "value": opt_text_to_json(value),
+        "icon": opt_icon_to_json(icon),
+        "avatar_seed": opt_to_json(avatar_seed),
+        "tone": tone.to_json_value(),
+      })
+    ActionRow(
+      id~,
+      title~,
+      subtitle~,
+      value~,
+      icon~,
+      avatar_seed~,
+      tone~,
+      accessory~,
+      disabled~,
+      action~,
+    ) =>
+      Json::object({
+        "kind": Json::string("action_row"),
+        "id": Json::string(id),
+        "title": title.to_json_value(),
+        "subtitle": opt_text_to_json(subtitle),
+        "value": opt_text_to_json(value),
+        "icon": opt_icon_to_json(icon),
+        "avatar_seed": opt_to_json(avatar_seed),
+        "tone": tone.to_json_value(),
+        "accessory": accessory.to_json_value(),
+        "disabled": Json::boolean(disabled),
+        "action": action.to_json_value(),
+      })
+    Toggle(id~, title~, subtitle~, checked~, action~) =>
+      Json::object({
+        "kind": Json::string("toggle"),
+        "id": Json::string(id),
+        "title": title.to_json_value(),
+        "subtitle": opt_text_to_json(subtitle),
+        "checked": Json::boolean(checked),
+        "action": action.to_json_value(),
+      })
+    Picker(id~, title~, style~, selected~, options~) =>
+      Json::object({
+        "kind": Json::string("picker"),
+        "id": Json::string(id),
+        "title": title.to_json_value(),
+        "style": style.to_json_value(),
+        "selected": Json::string(selected),
+        "options": Json::array(options.map(fn(o) { o.to_json_value() })),
+      })
+    Banner(b) =>
+      Json::object({
+        "kind": Json::string("banner"),
+        "banner": b.to_json_value(),
+      })
+    MetricStrip(id~, items~) =>
+      Json::object({
+        "kind": Json::string("metric_strip"),
+        "id": Json::string(id),
+        "items": Json::array(items.map(fn(i) { i.to_json_value() })),
+      })
+    Button(b) =>
+      Json::object({
+        "kind": Json::string("button"),
+        "button": b.to_json_value(),
+      })
+    EmptyState(id~, title~, body~, icon~, action~) =>
+      Json::object({
+        "kind": Json::string("empty_state"),
+        "id": Json::string(id),
+        "title": title.to_json_value(),
+        "body": body.to_json_value(),
+        "icon": opt_icon_to_json(icon),
+        "action": match action {
+          Some(b) => b.to_json_value()
+          None => Json::null()
+        },
+      })
+    Divider => Json::object({ "kind": Json::string("divider") })
+  }
+}
+
+///|
+pub fn UiItem::from_json_value(json : Json) -> Result[UiItem, String] {
+  let obj = match req_obj(json, "UiItem") {
+    Ok(m) => m
+    Err(e) => return Err(e)
+  }
+  let kind = match req_str(obj, "kind", "UiItem") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  match kind {
+    "hero" =>
+      match obj.get("hero") {
+        Some(raw) =>
+          match UiHeroItem::from_json_value(raw) {
+            Ok(h) => Ok(Hero(h))
+            Err(e) => Err("UiItem.hero: " + e)
+          }
+        None => Err("missing UiItem.hero")
+      }
+    "row" => {
+      let id = match req_str(obj, "id", "UiItem") {
+        Ok(s) => s
+        Err(e) => return Err(e)
+      }
+      let title = match obj.get("title") {
+        Some(raw) =>
+          match UiText::from_json_value(raw) {
+            Ok(t) => t
+            Err(e) => return Err("UiItem.title: " + e)
+          }
+        None => return Err("missing UiItem.title")
+      }
+      let subtitle = match opt_text(obj, "subtitle", "UiItem") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let value = match opt_text(obj, "value", "UiItem") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let icon = match opt_icon(obj, "icon", "UiItem") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let avatar_seed = match opt_str(obj, "avatar_seed", "UiItem") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let tone = match obj.get("tone") {
+        None | Some(Null) => UiTone::Default
+        Some(raw) =>
+          match UiTone::from_json_value(raw) {
+            Ok(t) => t
+            Err(e) => return Err("UiItem.tone: " + e)
+          }
+      }
+      Ok(Row(id~, title~, subtitle~, value~, icon~, avatar_seed~, tone~))
+    }
+    "action_row" => {
+      let id = match req_str(obj, "id", "UiItem") {
+        Ok(s) => s
+        Err(e) => return Err(e)
+      }
+      let title = match obj.get("title") {
+        Some(raw) =>
+          match UiText::from_json_value(raw) {
+            Ok(t) => t
+            Err(e) => return Err("UiItem.title: " + e)
+          }
+        None => return Err("missing UiItem.title")
+      }
+      let subtitle = match opt_text(obj, "subtitle", "UiItem") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let value = match opt_text(obj, "value", "UiItem") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let icon = match opt_icon(obj, "icon", "UiItem") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let avatar_seed = match opt_str(obj, "avatar_seed", "UiItem") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let tone = match obj.get("tone") {
+        None | Some(Null) => UiTone::Default
+        Some(raw) =>
+          match UiTone::from_json_value(raw) {
+            Ok(t) => t
+            Err(e) => return Err("UiItem.tone: " + e)
+          }
+      }
+      let accessory = match obj.get("accessory") {
+        None | Some(Null) => UiAccessory::Empty
+        Some(raw) =>
+          match UiAccessory::from_json_value(raw) {
+            Ok(a) => a
+            Err(e) => return Err("UiItem.accessory: " + e)
+          }
+      }
+      let disabled = match opt_bool(obj, "disabled", false, "UiItem") {
+        Ok(b) => b
+        Err(e) => return Err(e)
+      }
+      let action = match obj.get("action") {
+        Some(raw) =>
+          match UiAction::from_json_value(raw) {
+            Ok(a) => a
+            Err(e) => return Err("UiItem.action: " + e)
+          }
+        None => return Err("missing UiItem.action")
+      }
+      Ok(
+        ActionRow(
+          id~,
+          title~,
+          subtitle~,
+          value~,
+          icon~,
+          avatar_seed~,
+          tone~,
+          accessory~,
+          disabled~,
+          action~,
+        ),
+      )
+    }
+    "toggle" => {
+      let id = match req_str(obj, "id", "UiItem") {
+        Ok(s) => s
+        Err(e) => return Err(e)
+      }
+      let title = match obj.get("title") {
+        Some(raw) =>
+          match UiText::from_json_value(raw) {
+            Ok(t) => t
+            Err(e) => return Err("UiItem.title: " + e)
+          }
+        None => return Err("missing UiItem.title")
+      }
+      let subtitle = match opt_text(obj, "subtitle", "UiItem") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let checked = match req_bool(obj, "checked", "UiItem") {
+        Ok(b) => b
+        Err(e) => return Err(e)
+      }
+      let action = match obj.get("action") {
+        Some(raw) =>
+          match UiAction::from_json_value(raw) {
+            Ok(a) => a
+            Err(e) => return Err("UiItem.action: " + e)
+          }
+        None => return Err("missing UiItem.action")
+      }
+      Ok(Toggle(id~, title~, subtitle~, checked~, action~))
+    }
+    "picker" => {
+      let id = match req_str(obj, "id", "UiItem") {
+        Ok(s) => s
+        Err(e) => return Err(e)
+      }
+      let title = match obj.get("title") {
+        Some(raw) =>
+          match UiText::from_json_value(raw) {
+            Ok(t) => t
+            Err(e) => return Err("UiItem.title: " + e)
+          }
+        None => return Err("missing UiItem.title")
+      }
+      let style = match obj.get("style") {
+        Some(raw) =>
+          match UiPickerStyle::from_json_value(raw) {
+            Ok(s) => s
+            Err(e) => return Err("UiItem.style: " + e)
+          }
+        None => return Err("missing UiItem.style")
+      }
+      let selected = match req_str(obj, "selected", "UiItem") {
+        Ok(s) => s
+        Err(e) => return Err(e)
+      }
+      let options : Array[UiOption] = []
+      match obj.get("options") {
+        Some(Array(arr)) =>
+          for idx, raw in arr {
+            match UiOption::from_json_value(raw) {
+              Ok(o) => options.push(o)
+              Err(e) =>
+                return Err("UiItem.options[" + idx.to_string() + "]: " + e)
+            }
+          }
+        _ => return Err("expected array for UiItem.options")
+      }
+      Ok(Picker(id~, title~, style~, selected~, options~))
+    }
+    "banner" =>
+      match obj.get("banner") {
+        Some(raw) =>
+          match UiBanner::from_json_value(raw) {
+            Ok(b) => Ok(Banner(b))
+            Err(e) => Err("UiItem.banner: " + e)
+          }
+        None => Err("missing UiItem.banner")
+      }
+    "metric_strip" => {
+      let id = match req_str(obj, "id", "UiItem") {
+        Ok(s) => s
+        Err(e) => return Err(e)
+      }
+      let items : Array[UiMetric] = []
+      match obj.get("items") {
+        Some(Array(arr)) =>
+          for idx, raw in arr {
+            match UiMetric::from_json_value(raw) {
+              Ok(m) => items.push(m)
+              Err(e) =>
+                return Err("UiItem.items[" + idx.to_string() + "]: " + e)
+            }
+          }
+        _ => return Err("expected array for UiItem.items")
+      }
+      Ok(MetricStrip(id~, items~))
+    }
+    "button" =>
+      match obj.get("button") {
+        Some(raw) =>
+          match UiButton::from_json_value(raw) {
+            Ok(b) => Ok(Button(b))
+            Err(e) => Err("UiItem.button: " + e)
+          }
+        None => Err("missing UiItem.button")
+      }
+    "empty_state" => {
+      let id = match req_str(obj, "id", "UiItem") {
+        Ok(s) => s
+        Err(e) => return Err(e)
+      }
+      let title = match obj.get("title") {
+        Some(raw) =>
+          match UiText::from_json_value(raw) {
+            Ok(t) => t
+            Err(e) => return Err("UiItem.title: " + e)
+          }
+        None => return Err("missing UiItem.title")
+      }
+      let body = match obj.get("body") {
+        Some(raw) =>
+          match UiText::from_json_value(raw) {
+            Ok(t) => t
+            Err(e) => return Err("UiItem.body: " + e)
+          }
+        None => return Err("missing UiItem.body")
+      }
+      let icon = match opt_icon(obj, "icon", "UiItem") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let action = match obj.get("action") {
+        None | Some(Null) => None
+        Some(raw) =>
+          match UiButton::from_json_value(raw) {
+            Ok(b) => Some(b)
+            Err(e) => return Err("UiItem.action: " + e)
+          }
+      }
+      Ok(EmptyState(id~, title~, body~, icon~, action~))
+    }
+    "divider" => Ok(Divider)
+    _ => Err("unknown UiItem.kind: " + kind)
+  }
+}
+
+///|
+pub fn UiSection::to_json_value(self : UiSection) -> Json {
+  Json::object({
+    "id": Json::string(self.id),
+    "header": opt_text_to_json(self.header),
+    "footer": opt_text_to_json(self.footer),
+    "items": Json::array(self.items.map(fn(i) { i.to_json_value() })),
+  })
+}
+
+///|
+pub fn UiSection::from_json_value(json : Json) -> Result[UiSection, String] {
+  let obj = match req_obj(json, "UiSection") {
+    Ok(m) => m
+    Err(e) => return Err(e)
+  }
+  let id = match req_str(obj, "id", "UiSection") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let header = match opt_text(obj, "header", "UiSection") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let footer = match opt_text(obj, "footer", "UiSection") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let items : Array[UiItem] = []
+  match obj.get("items") {
+    Some(Array(arr)) =>
+      for idx, raw in arr {
+        match UiItem::from_json_value(raw) {
+          Ok(item) => items.push(item)
+          Err(e) => return Err("UiSection.items[" + idx.to_string() + "]: " + e)
+        }
+      }
+    _ => return Err("expected array for UiSection.items")
+  }
+  Ok({ id, header, footer, items, })
+}
+
+///|
+pub fn UiSheet::to_json_value(self : UiSheet) -> Json {
+  Json::object({
+    "id": Json::string(self.id),
+    "title": self.title.to_json_value(),
+    "sections": Json::array(self.sections.map(fn(s) { s.to_json_value() })),
+  })
+}
+
+///|
+pub fn UiSheet::from_json_value(json : Json) -> Result[UiSheet, String] {
+  let obj = match req_obj(json, "UiSheet") {
+    Ok(m) => m
+    Err(e) => return Err(e)
+  }
+  let id = match req_str(obj, "id", "UiSheet") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let title = match obj.get("title") {
+    Some(raw) =>
+      match UiText::from_json_value(raw) {
+        Ok(t) => t
+        Err(e) => return Err("UiSheet.title: " + e)
+      }
+    None => return Err("missing UiSheet.title")
+  }
+  let sections : Array[UiSection] = []
+  match obj.get("sections") {
+    Some(Array(arr)) =>
+      for idx, raw in arr {
+        match UiSection::from_json_value(raw) {
+          Ok(sec) => sections.push(sec)
+          Err(e) =>
+            return Err("UiSheet.sections[" + idx.to_string() + "]: " + e)
+        }
+      }
+    _ => return Err("expected array for UiSheet.sections")
+  }
+  Ok({ id, title, sections, })
+}
+
+///|
+pub fn UiScreen::to_json_value(self : UiScreen) -> Json {
+  Json::object({
+    "id": Json::string(self.id),
+    "title": self.title.to_json_value(),
+    "title_mode": self.title_mode.to_json_value(),
+    "sections": Json::array(self.sections.map(fn(s) { s.to_json_value() })),
+    "sheets": Json::array(self.sheets.map(fn(s) { s.to_json_value() })),
+  })
+}
+
+///|
+pub fn UiScreen::from_json_value(json : Json) -> Result[UiScreen, String] {
+  let obj = match req_obj(json, "UiScreen") {
+    Ok(m) => m
+    Err(e) => return Err(e)
+  }
+  let id = match req_str(obj, "id", "UiScreen") {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let title = match obj.get("title") {
+    Some(raw) =>
+      match UiText::from_json_value(raw) {
+        Ok(t) => t
+        Err(e) => return Err("UiScreen.title: " + e)
+      }
+    None => return Err("missing UiScreen.title")
+  }
+  let title_mode = match obj.get("title_mode") {
+    None | Some(Null) => UiTitleMode::Large
+    Some(raw) =>
+      match UiTitleMode::from_json_value(raw) {
+        Ok(m) => m
+        Err(e) => return Err("UiScreen.title_mode: " + e)
+      }
+  }
+  let sections : Array[UiSection] = []
+  match obj.get("sections") {
+    Some(Array(arr)) =>
+      for idx, raw in arr {
+        match UiSection::from_json_value(raw) {
+          Ok(sec) => sections.push(sec)
+          Err(e) =>
+            return Err("UiScreen.sections[" + idx.to_string() + "]: " + e)
+        }
+      }
+    _ => return Err("expected array for UiScreen.sections")
+  }
+  let sheets : Array[UiSheet] = []
+  match obj.get("sheets") {
+    None | Some(Null) => ()
+    Some(Array(arr)) =>
+      for idx, raw in arr {
+        match UiSheet::from_json_value(raw) {
+          Ok(sh) => sheets.push(sh)
+          Err(e) => return Err("UiScreen.sheets[" + idx.to_string() + "]: " + e)
+        }
+      }
+    Some(_) => return Err("expected array for UiScreen.sheets")
+  }
+  Ok({ id, title, title_mode, sections, sheets, })
+}

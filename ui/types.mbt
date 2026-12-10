@@ -1,0 +1,314 @@
+///|
+/// Semantic text node — either already formatted or a localized `L10n` key with arguments.
+#derive(Eq, Debug)
+pub(all) enum UiText {
+  Literal(String)
+  Key(String, Map[String, String])
+}
+
+///|
+/// Create literal text (use only for user-generated content, handles, or numbers).
+pub fn UiText::literal(text : String) -> UiText {
+  Literal(text)
+}
+
+///|
+/// Create a localized text node referencing a `strings.json` key.
+pub fn UiText::key(
+  key : String,
+  args~ : Map[String, String] = Map([]),
+) -> UiText {
+  Key(key, args)
+}
+
+///|
+/// Semantic emphasis tone mapped onto native platform colors.
+#derive(Eq, Debug)
+pub(all) enum UiTone {
+  Default
+  Secondary
+  Accent
+  Destructive
+  Positive
+  Warning
+}
+
+///|
+/// Cross-platform semantic icon set mapped to SF Symbols (Apple) and Material Symbols (Android).
+#derive(Eq, Debug)
+pub(all) enum UiIcon {
+  Sparkles
+  Person
+  Globe
+  Buildings
+  Chat
+  Wrench
+  SignOut
+  Search
+  Check
+  Refresh
+  Info
+  Warning
+  Shield
+  Clock
+}
+
+///|
+/// Navigation bar title display mode.
+#derive(Eq, Debug)
+pub(all) enum UiTitleMode {
+  Large
+  Inline
+}
+
+///|
+/// Trailing accessory indicator for interactive list rows.
+#derive(Eq, Debug)
+pub(all) enum UiAccessory {
+  Empty
+  Chevron
+  Checkmark
+  Badge(UiText)
+}
+
+///|
+/// Button semantic role mapped to native button styling.
+#derive(Eq, Debug)
+pub(all) enum UiButtonRole {
+  Primary
+  Secondary
+  Destructive
+  Plain
+}
+
+///|
+/// Picker presentation hint.
+#derive(Eq, Debug)
+pub(all) enum UiPickerStyle {
+  Segmented
+  Menu
+}
+
+///|
+/// Native confirmation dialog specification attached to an action.
+#derive(Eq, Debug)
+pub(all) struct UiConfirm {
+  title : UiText
+  body : UiText?
+  confirm_label : UiText
+  cancel_label : UiText?
+  destructive : Bool
+}
+
+///|
+/// Declarative interaction attached to buttons, rows, toggles, and banners.
+#derive(Eq, Debug)
+pub(all) struct UiAction {
+  event_json : Json?
+  open_sheet : String?
+  dismiss_sheet : Bool
+  confirm : UiConfirm?
+}
+
+///|
+/// Build an action dispatching a core event JSON payload.
+pub fn ui_dispatch(
+  event_json : Json,
+  confirm~ : UiConfirm? = None,
+  dismiss_sheet~ : Bool = false,
+) -> UiAction {
+  { event_json: Some(event_json), open_sheet: None, dismiss_sheet, confirm, }
+}
+
+///|
+/// Build an action that opens an embedded `UiSheet` by id.
+pub fn ui_open_sheet(sheet_id : String) -> UiAction {
+  {
+    event_json: None,
+    open_sheet: Some(sheet_id),
+    dismiss_sheet: false,
+    confirm: None,
+  }
+}
+
+///|
+/// Interactive button element.
+#derive(Eq, Debug)
+pub(all) struct UiButton {
+  id : String
+  label : UiText
+  icon : UiIcon?
+  role : UiButtonRole
+  disabled : Bool
+  action : UiAction
+}
+
+///|
+/// Construct a `UiButton` with defaults for optional fields.
+pub fn ui_button(
+  id : String,
+  label : UiText,
+  action : UiAction,
+  icon~ : UiIcon? = None,
+  role~ : UiButtonRole = UiButtonRole::Secondary,
+  disabled~ : Bool = false,
+) -> UiButton {
+  { id, label, icon, role, disabled, action, }
+}
+
+///|
+/// Status or error banner displayed inside a list/column.
+#derive(Eq, Debug)
+pub(all) struct UiBanner {
+  id : String
+  text : UiText
+  tone : UiTone
+  icon : UiIcon?
+  retry_action : UiAction?
+  retry_label : UiText?
+}
+
+///|
+/// Inline status label + tone pair.
+#derive(Eq, Debug)
+pub(all) struct UiStatus {
+  label : UiText
+  tone : UiTone
+}
+
+///|
+/// Selectable option within a `Picker`.
+#derive(Eq, Debug)
+pub(all) struct UiOption {
+  value : String
+  label : UiText
+  action : UiAction
+}
+
+///|
+/// Hero header item with optional custom avatar seed and up to two actions.
+#derive(Eq, Debug)
+pub(all) struct UiHeroItem {
+  id : String
+  title : UiText
+  subtitle : UiText?
+  mono_detail : String?
+  avatar_seed : String?
+  icon : UiIcon?
+  primary_action : UiButton?
+  secondary_action : UiButton?
+}
+
+///|
+/// Labeled metric pair inside a `MetricStrip`.
+#derive(Eq, Debug)
+pub(all) struct UiMetric {
+  label : UiText
+  value : UiText
+}
+
+///|
+/// Semantic UI item restricted to the intersection of SwiftUI Lists/Controls and Compose M3.
+#derive(Eq, Debug)
+pub(all) enum UiItem {
+  Hero(UiHeroItem)
+  Row(
+    id~ : String,
+    title~ : UiText,
+    subtitle~ : UiText?,
+    value~ : UiText?,
+    icon~ : UiIcon?,
+    avatar_seed~ : String?,
+    tone~ : UiTone,
+  )
+  ActionRow(
+    id~ : String,
+    title~ : UiText,
+    subtitle~ : UiText?,
+    value~ : UiText?,
+    icon~ : UiIcon?,
+    avatar_seed~ : String?,
+    tone~ : UiTone,
+    accessory~ : UiAccessory,
+    disabled~ : Bool,
+    action~ : UiAction,
+  )
+  Toggle(
+    id~ : String,
+    title~ : UiText,
+    subtitle~ : UiText?,
+    checked~ : Bool,
+    action~ : UiAction,
+  )
+  Picker(
+    id~ : String,
+    title~ : UiText,
+    style~ : UiPickerStyle,
+    selected~ : String,
+    options~ : Array[UiOption],
+  )
+  Banner(UiBanner)
+  MetricStrip(id~ : String, items~ : Array[UiMetric])
+  Button(UiButton)
+  EmptyState(
+    id~ : String,
+    title~ : UiText,
+    body~ : UiText,
+    icon~ : UiIcon?,
+    action~ : UiButton?,
+  )
+  Divider
+}
+
+///|
+/// Grouped section rendered as `Section` on iOS and an M3 card/group on Android.
+#derive(Eq, Debug)
+pub(all) struct UiSection {
+  id : String
+  header : UiText?
+  footer : UiText?
+  items : Array[UiItem]
+}
+
+///|
+/// Construct a `UiSection`.
+pub fn ui_section(
+  id : String,
+  items : Array[UiItem],
+  header~ : UiText? = None,
+  footer~ : UiText? = None,
+) -> UiSection {
+  { id, header, footer, items, }
+}
+
+///|
+/// Modal sheet declaratively hosted by a `UiScreen`.
+#derive(Eq, Debug)
+pub(all) struct UiSheet {
+  id : String
+  title : UiText
+  sections : Array[UiSection]
+}
+
+///|
+/// Top-level semantic screen definition serialized inside `view_slices`.
+#derive(Eq, Debug)
+pub(all) struct UiScreen {
+  id : String
+  title : UiText
+  title_mode : UiTitleMode
+  sections : Array[UiSection]
+  sheets : Array[UiSheet]
+}
+
+///|
+/// Construct a `UiScreen`.
+pub fn ui_screen(
+  id : String,
+  title : UiText,
+  sections : Array[UiSection],
+  title_mode~ : UiTitleMode = UiTitleMode::Large,
+  sheets~ : Array[UiSheet] = [],
+) -> UiScreen {
+  { id, title, title_mode, sections, sheets, }
+}

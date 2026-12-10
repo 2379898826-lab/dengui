@@ -1,0 +1,249 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "dengui/ui"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn audit_safety(UiScreen) -> Array[String]
+
+pub fn collect_i18n_keys(UiScreen) -> Array[String]
+
+pub fn find_action(UiScreen, String) -> UiAction?
+
+pub fn ui_button(String, UiText, UiAction, icon? : UiIcon?, role? : UiButtonRole, disabled? : Bool) -> UiButton
+
+pub fn ui_dispatch(@json.Json, confirm? : UiConfirm?, dismiss_sheet? : Bool) -> UiAction
+
+pub fn ui_open_sheet(String) -> UiAction
+
+pub fn ui_screen(String, UiText, Array[UiSection], title_mode? : UiTitleMode, sheets? : Array[UiSheet]) -> UiScreen
+
+pub fn ui_section(String, Array[UiItem], header? : UiText?, footer? : UiText?) -> UiSection
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum UiAccessory {
+  Empty
+  Chevron
+  Checkmark
+  Badge(UiText)
+}
+pub fn UiAccessory::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiAccessory::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UiAction {
+  event_json : @json.Json?
+  open_sheet : String?
+  dismiss_sheet : Bool
+  confirm : UiConfirm?
+}
+pub fn UiAction::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiAction::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UiBanner {
+  id : String
+  text : UiText
+  tone : UiTone
+  icon : UiIcon?
+  retry_action : UiAction?
+  retry_label : UiText?
+}
+pub fn UiBanner::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiBanner::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UiButton {
+  id : String
+  label : UiText
+  icon : UiIcon?
+  role : UiButtonRole
+  disabled : Bool
+  action : UiAction
+}
+pub fn UiButton::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiButton::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UiButtonRole {
+  Primary
+  Secondary
+  Destructive
+  Plain
+}
+pub fn UiButtonRole::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiButtonRole::from_wire(String) -> Self?
+pub fn UiButtonRole::to_json_value(Self) -> @json.Json
+pub fn UiButtonRole::to_wire(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UiConfirm {
+  title : UiText
+  body : UiText?
+  confirm_label : UiText
+  cancel_label : UiText?
+  destructive : Bool
+}
+pub fn UiConfirm::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiConfirm::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UiHeroItem {
+  id : String
+  title : UiText
+  subtitle : UiText?
+  mono_detail : String?
+  avatar_seed : String?
+  icon : UiIcon?
+  primary_action : UiButton?
+  secondary_action : UiButton?
+}
+pub fn UiHeroItem::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiHeroItem::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UiIcon {
+  Sparkles
+  Person
+  Globe
+  Buildings
+  Chat
+  Wrench
+  SignOut
+  Search
+  Check
+  Refresh
+  Info
+  Warning
+  Shield
+  Clock
+}
+pub fn UiIcon::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiIcon::from_wire(String) -> Self?
+pub fn UiIcon::to_json_value(Self) -> @json.Json
+pub fn UiIcon::to_wire(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UiItem {
+  Hero(UiHeroItem)
+  Row(id~ : String, title~ : UiText, subtitle~ : UiText?, value~ : UiText?, icon~ : UiIcon?, avatar_seed~ : String?, tone~ : UiTone)
+  ActionRow(id~ : String, title~ : UiText, subtitle~ : UiText?, value~ : UiText?, icon~ : UiIcon?, avatar_seed~ : String?, tone~ : UiTone, accessory~ : UiAccessory, disabled~ : Bool, action~ : UiAction)
+  Toggle(id~ : String, title~ : UiText, subtitle~ : UiText?, checked~ : Bool, action~ : UiAction)
+  Picker(id~ : String, title~ : UiText, style~ : UiPickerStyle, selected~ : String, options~ : Array[UiOption])
+  Banner(UiBanner)
+  MetricStrip(id~ : String, items~ : Array[UiMetric])
+  Button(UiButton)
+  EmptyState(id~ : String, title~ : UiText, body~ : UiText, icon~ : UiIcon?, action~ : UiButton?)
+  Divider
+}
+pub fn UiItem::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiItem::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UiMetric {
+  label : UiText
+  value : UiText
+}
+pub fn UiMetric::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiMetric::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UiOption {
+  value : String
+  label : UiText
+  action : UiAction
+}
+pub fn UiOption::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiOption::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UiPickerStyle {
+  Segmented
+  Menu
+}
+pub fn UiPickerStyle::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiPickerStyle::from_wire(String) -> Self?
+pub fn UiPickerStyle::to_json_value(Self) -> @json.Json
+pub fn UiPickerStyle::to_wire(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UiScreen {
+  id : String
+  title : UiText
+  title_mode : UiTitleMode
+  sections : Array[UiSection]
+  sheets : Array[UiSheet]
+}
+pub fn UiScreen::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiScreen::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UiSection {
+  id : String
+  header : UiText?
+  footer : UiText?
+  items : Array[UiItem]
+}
+pub fn UiSection::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiSection::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UiSheet {
+  id : String
+  title : UiText
+  sections : Array[UiSection]
+}
+pub fn UiSheet::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiSheet::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UiStatus {
+  label : UiText
+  tone : UiTone
+}
+pub fn UiStatus::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiStatus::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UiText {
+  Literal(String)
+  Key(String, Map[String, String])
+}
+pub fn UiText::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiText::key(String, args? : Map[String, String]) -> Self
+pub fn UiText::literal(String) -> Self
+pub fn UiText::to_json_value(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UiTitleMode {
+  Large
+  Inline
+}
+pub fn UiTitleMode::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiTitleMode::from_wire(String) -> Self?
+pub fn UiTitleMode::to_json_value(Self) -> @json.Json
+pub fn UiTitleMode::to_wire(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UiTone {
+  Default
+  Secondary
+  Accent
+  Destructive
+  Positive
+  Warning
+}
+pub fn UiTone::from_json_value(@json.Json) -> Result[Self, String]
+pub fn UiTone::from_wire(String) -> Self?
+pub fn UiTone::to_json_value(Self) -> @json.Json
+pub fn UiTone::to_wire(Self) -> String
+
+// Type aliases
+
+// Traits

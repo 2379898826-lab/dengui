@@ -34,6 +34,7 @@ let package = Package(
         "EffectRuntime.swift",
         "HostPlugins.swift",
         "DengCore.swift",
+        "DengSemanticUI.swift",
       ],
       resources: [
         .process("PrivacyInfo.xcprivacy"),
