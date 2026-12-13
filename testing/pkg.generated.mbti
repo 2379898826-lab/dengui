@@ -7,10 +7,33 @@ import {
 }
 
 // Values
+pub fn[Model, Event] db_conflicts(@core.Core[Model, Event], @core.StepResult) -> Array[DbConflict]
 
 // Errors
 
 // Types and methods
+#derive(Eq, @json.ToJson)
+pub struct DbConflict {
+  core_rev : Int32
+  migration_id : Int32
+  operation_id : Int32
+  kind : String
+}
+
+pub struct MemoryStorage {
+  // private fields
+}
+pub fn MemoryStorage::get(Self, String) -> String?
+pub fn MemoryStorage::new(initial? : Map[String, String]) -> Self
+
+pub struct StorageQueue {
+  // private fields
+}
+pub fn[Model, Event] StorageQueue::flush(Self, @core.Core[Model, Event], MemoryStorage, max_steps? : Int32, on_step? : (@core.StepResult) -> Result[Unit, String]) -> Result[Int32, String]
+pub fn StorageQueue::new() -> Self
+pub fn StorageQueue::processed(Self) -> Int32
+pub fn StorageQueue::record(Self, @core.StepResult, resolved? : Int32) -> Unit
+
 pub struct TestApp[Model, Event] {
   // private fields
 }
@@ -30,9 +53,13 @@ pub fn[Model, Event] TestApp::core(Self[Model, Event]) -> @core.Core[Model, Even
 pub fn[Model, Event] TestApp::dispatch(Self[Model, Event], Event) -> Unit
 pub fn[Model, Event] TestApp::dispatch_batch(Self[Model, Event], Array[Event]) -> Unit
 pub fn[Model, Event] TestApp::dispatch_json(Self[Model, Event], String) -> Unit raise
+pub fn[Model, Event] TestApp::elapsed_ms(Self[Model, Event]) -> Int64
 pub fn[Model, Event] TestApp::emit_sub(Self[Model, Event], String, @json.Json) -> Unit raise
+pub fn[Model, Event] TestApp::flush_storage(Self[Model, Event], max_steps? : Int32) -> Result[Int32, String]
+pub fn[Model, Event] TestApp::from_core(@core.Core[Model, Event], intervals? : Bool, storage? : MemoryStorage) -> Self[Model, Event]
 pub fn[Model, Event] TestApp::last_step(Self[Model, Event]) -> @core.StepResult
 pub fn[Model, Event] TestApp::model(Self[Model, Event]) -> Model
+pub fn[Model, Event] TestApp::next_ms(Self[Model, Event]) -> Int64?
 pub fn[Model, Event] TestApp::now_ms(Self[Model, Event]) -> Int32
 pub fn[Model, Event] TestApp::resolve(Self[Model, Event], Int32, @json.Json) -> Unit
 pub fn[Model, Event] TestApp::resolve_db_batch(Self[Model, Event], ok? : Bool, applied? : Int32, error? : String) -> Unit raise
@@ -43,10 +70,21 @@ pub fn[Model, Event] TestApp::resolve_storage_get(Self[Model, Event], String?) -
 pub fn[Model, Event] TestApp::resolve_storage_set(Self[Model, Event], ok? : Bool, error? : String) -> Unit raise
 pub fn[Model, Event] TestApp::set_env(Self[Model, Event], @core.Environment) -> Unit
 pub fn[Model, Event] TestApp::set_env_json(Self[Model, Event], String) -> Unit
-pub fn[Model, Event] TestApp::start(@core.AppSpec[Model, Event]) -> Self[Model, Event]
+pub fn[Model, Event] TestApp::start(@core.AppSpec[Model, Event], intervals? : Bool, storage? : MemoryStorage) -> Self[Model, Event]
 pub fn[Model, Event] TestApp::start_trace(Self[Model, Event]) -> Unit
+pub fn[Model, Event] TestApp::try_advance_ms(Self[Model, Event], Int32, max_steps? : Int32) -> Result[Int32, String]
 pub fn[Model, Event] TestApp::view_model(Self[Model, Event]) -> @json.Json
 pub fn[Model, Event] TestApp::violations(Self[Model, Event]) -> Array[String]
+
+pub struct VirtualClock {
+  // private fields
+}
+pub fn[Model, Event] VirtualClock::advance(Self, @core.Core[Model, Event], Int32, max_steps? : Int32, on_step? : (@core.StepResult) -> Result[Unit, String]) -> Result[Int32, String]
+pub fn VirtualClock::new(intervals? : Bool) -> Self
+pub fn VirtualClock::next_ms(Self) -> Int64?
+pub fn VirtualClock::now_ms(Self) -> Int64
+pub fn VirtualClock::record(Self, @core.StepResult, resolved? : Int32) -> Unit
+pub fn VirtualClock::scheduled(Self) -> Int32
 
 // Type aliases
 

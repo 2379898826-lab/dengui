@@ -1,0 +1,645 @@
+///|
+/// A host-local interaction session for a single semantic screen. The
+/// application owns checked values and selections. The session owns modal
+/// presentation and fences commands against stale UI revisions.
+pub struct UiSession {
+  priv mut layout : UiLayout?
+  priv mut styled : Bool
+  priv mut screen : UiScreen?
+  priv mut sheet : String?
+  priv mut pending : PendingConfirmation?
+  priv mut revision : Int64
+  priv targets : Map[(String, String?), Target]
+}
+
+///|
+priv struct PendingConfirmation {
+  action : UiAction
+  row : PendingRow?
+}
+
+///|
+#derive(ToJson)
+priv struct PendingRow {
+  key : String
+  index : Int32
+  generation : Int32
+  id : String
+}
+
+///|
+priv enum TargetBinding {
+  Trigger(UiAction)
+  Edit(String, multiline~ : Bool)
+}
+
+///|
+priv struct Target {
+  role : String
+  label : UiText
+  disabled : Bool
+  selected : Bool?
+  binding : TargetBinding
+}
+
+///|
+/// Create an independent session with `let session = @ui.UiSession::new()`.
+pub fn UiSession::new() -> UiSession {
+  {
+    screen: None,
+    sheet: None,
+    pending: None,
+    revision: 0L,
+    targets: Map([]),
+    layout: None,
+    styled: false,
+  }
+}
+
+///|
+/// Return the explicit light and dark appearance, when present. Native-only
+/// screens leave their colors up to the host even when layout measurements
+/// use fallback sizes.
+pub fn UiSession::style(self : UiSession) -> UiStyle? {
+  guard self.styled && self.layout is Some(page) else { return None }
+  Some(page.style)
+}
+
+///|
+fn add_button_target(
+  targets : Map[(String, String?), Target],
+  button : UiButton,
+) -> Unit {
+  targets[(button.id, None)] = {
+    role: "button",
+    label: button.label,
+    disabled: button.disabled,
+    selected: None,
+    binding: Trigger(button.action),
+  }
+}
+
+///|
+fn UiSession::index(self : UiSession) -> Unit {
+  self.targets.clear()
+  guard self.screen is Some(screen) else { return }
+  let mut sections = screen.sections
+  if self.sheet is Some(id) {
+    match screen.sheets.iter().find_first(fn(s) { s.id == id }) {
+      Some(sheet) =>
+        sections = if self.is_split() {
+          sections + sheet.sections
+        } else {
+          sheet.sections
+        }
+      None => self.sheet = None
+    }
+  }
+  let navigation = self.active_navigation()
+  for section_index, section in sections {
+    for item in section.items {
+      match item {
+        Hero(hero) => {
+          if hero.primary_action is Some(b) {
+            add_button_target(self.targets, b)
+          }
+          if hero.secondary_action is Some(b) {
+            add_button_target(self.targets, b)
+          }
+        }
+        Button(b) if section_index == 0 && navigation is Some(nav) =>
+          self.targets[(b.id, None)] = {
+            role: "destination",
+            label: b.label,
+            disabled: b.disabled,
+            selected: Some(b.id == nav.selected),
+            binding: Trigger(b.action),
+          }
+        Button(b) | EmptyState(action=Some(b), ..) =>
+          add_button_target(self.targets, b)
+        ActionRow(id~, title~, disabled~, action~, ..) =>
+          self.targets[(id, None)] = {
+            role: "action_row",
+            label: title,
+            disabled,
+            selected: None,
+            binding: Trigger(action),
+          }
+        TextField(id~, title~, value~, disabled~, ..)
+        | TextArea(id~, title~, value~, disabled~, ..) => {
+          let multiline = item is TextArea(..)
+          self.targets[(id, None)] = {
+            role: if multiline {
+              "text_area"
+            } else {
+              "text_field"
+            },
+            label: title,
+            disabled,
+            selected: None,
+            binding: Edit(value, multiline~),
+          }
+        }
+        Toggle(id~, title~, checked~, action~, ..) =>
+          self.targets[(id, None)] = {
+            role: "toggle",
+            label: title,
+            disabled: false,
+            selected: Some(checked),
+            binding: Trigger(action),
+          }
+        Picker(id~, options~, selected~, ..) =>
+          for option in options {
+            self.targets[(id, Some(option.value))] = {
+              role: "option",
+              label: option.label,
+              disabled: false,
+              selected: Some(option.value == selected),
+              binding: Trigger(option.action),
+            }
+          }
+        Banner(b) =>
+          if b.retry_action is Some(action) {
+            self.targets[(b.id, None)] = {
+              role: "retry",
+              label: match (b.retry_label, self.layout) {
+                (Some(label), _) => label
+                (_, Some({ labels: Some(labels), .. })) => Literal(labels.retry)
+                _ => UiText::key("app.retry")
+              },
+              disabled: false,
+              selected: None,
+              binding: Trigger(action),
+            }
+          }
+        EmptyState(action=None, ..)
+        | Divider
+        | MetricStrip(..)
+        | Progress(_)
+        | Graphic(_)
+        | Row(..) => ()
+      }
+    }
+  }
+}
+
+///|
+/// Validate a replacement before installing it. A new presentation invalidates
+/// pending confirmations. A sheet survives when both screen and sheet IDs match.
+/// Example: `guard session.present(screen) is Ok(_) else { return }`.
+pub fn UiSession::present(
+  self : UiSession,
+  screen : UiScreen,
+) -> Result[Unit, String] {
+  self.install_screen(screen, None)
+}
+
+///|
+fn UiSession::install_screen(
+  self : UiSession,
+  screen : UiScreen,
+  layout : UiLayout?,
+  styled~ : Bool = false,
+) -> Result[Unit, String] {
+  let selection = match layout {
+    Some(page) => page.presentation
+    None => None
+  }
+  let split = match selection {
+    Some({ id, split: true, .. }) => Some(id)
+    _ => None
+  }
+  let errors = audit_surfaces(screen, split)
+  if !errors.is_empty() {
+    return Err(errors.join("\n"))
+  }
+  if selection is Some(p) {
+    self.sheet = Some(p.id)
+  } else if (self.screen is Some(previous) && previous.id != screen.id) ||
+    self.layout is Some({ presentation: Some(_), .. }) {
+    self.sheet = None
+  }
+  self.screen = Some(screen)
+  self.layout = layout
+  self.styled = styled
+  self.pending = None
+  self.revision += 1L
+  self.index()
+  Ok(())
+}
+
+///|
+/// On slice removal call `session.clear()`. Keep the revision monotonic so
+/// commands from a previous mount cannot be reused after the same ID returns.
+pub fn UiSession::clear(self : UiSession) -> Unit {
+  self.screen = None
+  self.layout = None
+  self.styled = false
+  self.sheet = None
+  self.pending = None
+  self.targets.clear()
+  self.revision += 1L
+}
+
+///|
+fn UiSession::execute(self : UiSession, action : UiAction) -> Json? {
+  let previous = self.sheet
+  let mut event = action.event_json
+  if action.dismiss_sheet {
+    if event is None &&
+      self.layout is Some({ presentation: Some(p), .. }) &&
+      self.sheet == Some(p.id) {
+      event = Some(p.on_dismiss)
+    }
+    self.sheet = None
+  }
+  if action.open_sheet is Some(id) {
+    self.sheet = Some(id)
+  }
+  if self.sheet != previous {
+    self.index()
+  }
+  event
+}
+
+///|
+fn UiSession::is_split(self : UiSession) -> Bool {
+  self.layout is Some({ presentation: Some({ split: true, id, .. }), .. }) &&
+  self.sheet == Some(id)
+}
+
+///|
+fn UiSession::active_source(self : UiSession, key? : Json) -> String? {
+  guard self.pending is None && self.layout is Some(page) else { return None }
+  // An explicit key can address the page only while it remains visible.
+  if key is Some(String(k)) && self.is_split() && page.row_source == Some(k) {
+    return Some(k)
+  }
+  match self.sheet {
+    Some(id) => page.sheet_rows.get(id)
+    None => page.row_source
+  }
+}
+
+///|
+fn UiSession::selected_row(self : UiSession) -> String? {
+  guard self.pending is None &&
+    (self.sheet is None || self.is_split()) &&
+    self.layout is Some(page) else {
+    return None
+  }
+  page.selected_row
+}
+
+///|
+fn UiSession::row_selection(
+  self : UiSession,
+  key : String,
+  id : String,
+) -> Bool? {
+  guard self.layout is Some(page) && page.row_source == Some(key) else {
+    return None
+  }
+  self.selected_row().map(selected => selected == id)
+}
+
+///|
+fn UiSession::active_navigation(self : UiSession) -> NavigationSpec? {
+  if (self.sheet is None || self.is_split()) &&
+    self.layout is Some({ navigation: nav, .. }) {
+    nav
+  } else {
+    None
+  }
+}
+
+///|
+fn UiSession::state(self : UiSession) -> Map[String, Json] {
+  let result : Map[String, Json] = {
+    "ok": Json::boolean(true),
+    "rev": Json::number(self.revision.to_double()),
+    "screen": match self.screen {
+      Some(screen) => Json::string(screen.id)
+      None => Json::null()
+    },
+    "sheet": opt_to_json(self.sheet),
+    "confirm": match self.pending {
+      Some({ action: { confirm: Some(dialog), .. }, .. }) =>
+        dialog.to_json_value()
+      _ => Json::null()
+    },
+  }
+  if self.pending is Some({ row: Some(address), .. }) {
+    result["confirm_row"] = Json(address)
+  }
+  if self.active_source() is Some(key) {
+    result["row_source"] = Json(key)
+  }
+  if self.selected_row() is Some(id) {
+    result["selected_row"] = Json(id)
+  }
+  if self.pending is None && self.active_navigation() is Some(nav) {
+    result["navigation"] = Json(nav)
+  }
+  if self.pending is None && self.is_split() && self.layout is Some(page) {
+    result["split"] = true
+    if page.row_source is Some(key) {
+      result["page_row_source"] = Json(key)
+    }
+  }
+  result
+}
+
+///|
+fn Target::metadata(self : Target, id : String, option : String?) -> Json {
+  Json::object({
+    "id": Json::string(id),
+    "option": opt_to_json(option),
+    "role": Json::string(self.role),
+    "label": self.label.to_json_value(),
+    "disabled": Json::boolean(self.disabled),
+    "selected": match self.selected {
+      Some(v) => Json::boolean(v)
+      None => Json::null()
+    },
+    "requires_confirmation": Json::boolean(
+      self.binding is Trigger({ confirm: Some(_), .. }),
+    ),
+  })
+}
+
+///|
+fn UiSession::lookup(
+  self : UiSession,
+  obj : Map[String, Json],
+  cmd : String,
+) -> Result[(String, String?, Target), String] {
+  guard obj.get("id") is Some(String(id)) else {
+    return Err("missing control id")
+  }
+  let option = match opt_str(obj, "option", cmd) {
+    Ok(value) => value
+    Err(msg) => return Err(msg)
+  }
+  guard self.pending is None && self.targets.get((id, option)) is Some(target) else {
+    return Err("unknown or hidden control: " + id)
+  }
+  Ok((id, option, target))
+}
+
+///|
+/// Inspect only currently reachable controls, omitting event payloads.
+/// Example: `let snapshot = session.inspect_ui()`.
+pub fn UiSession::inspect_ui(self : UiSession) -> Json {
+  let out = self.state()
+  let controls : Array[Json] = []
+  if self.pending is None {
+    for key, t in self.targets {
+      controls.push(t.metadata(key.0, key.1))
+    }
+  }
+  out["controls"] = Json::array(controls)
+  Json::object(out)
+}
+
+///|
+fn UiSession::transition(
+  self : UiSession,
+  cmd : String,
+  obj : Map[String, Json],
+  read_row : ((String, Int32, Int32) -> Result[Json, String])?,
+) -> Result[Json?, String] {
+  guard self.screen is Some(_) else { return Err("no screen presented") }
+  guard obj.get("rev") == Some(Json::number(self.revision.to_double())) else {
+    return Err("stale or missing UI revision")
+  }
+  if self.pending is Some({ action, row, }) {
+    guard cmd == "confirm" || cmd == "cancel" else {
+      return Err("confirmation pending")
+    }
+    if cmd == "confirm" && row is Some(address) {
+      guard read_row is Some(load) else { return Err("missing row reader") }
+      let before = self.revision
+      let raw = match load(address.key, address.index, address.generation) {
+        Ok(raw) => raw
+        Err(message) => return Err(message)
+      }
+      guard self.revision == before &&
+        checked_row(raw, address.key, address.index, address.generation)
+        is Some(ActionRow(id~, disabled=false, action=current, ..)) &&
+        id == address.id &&
+        current == action else {
+        return Err("confirmation target changed")
+      }
+    }
+    self.pending = None
+    return Ok(if cmd == "confirm" { self.execute(action) } else { None })
+  }
+  match cmd {
+    "dismiss" => {
+      guard self.sheet is Some(_) else { return Err("no sheet presented") }
+      Ok(
+        self.execute({
+          event_json: None,
+          open_sheet: None,
+          dismiss_sheet: true,
+          confirm: None,
+        }),
+      )
+    }
+    "activate" | "edit" => {
+      let (id, _, target) = match self.lookup(obj, cmd) {
+        Ok(value) => value
+        Err(msg) => return Err(msg)
+      }
+      if target.unavailable() is Some(reason) {
+        return Err(reason + id)
+      }
+      if cmd == "edit" {
+        guard target.binding is Edit(_, multiline~) else {
+          return Err("not a text field: " + id)
+        }
+        guard obj.get("value") is Some(String(value)) else {
+          return Err("expected text")
+        }
+        if !multiline && !single_line(value) {
+          return Err("expected single-line text")
+        }
+        return Ok(Some(text_edit(id, value, multiline~)))
+      }
+      guard target.binding is Trigger(action) else {
+        return Err("use edit for text field: " + id)
+      }
+      if action.confirm is Some(_) {
+        self.pending = Some({ action, row: None, })
+        Ok(None)
+      } else {
+        Ok(self.execute(action))
+      }
+    }
+    "confirm" | "cancel" => Err("no confirmation pending")
+    _ => Err("unknown UI command: " + cmd)
+  }
+}
+
+///|
+fn UiSession::row_control(
+  self : UiSession,
+  input : Json,
+  activate : Bool,
+  read : ((String, Int32, Int32) -> Result[Json, String])?,
+) -> Result[Json, String] {
+  let requested = match input {
+    { "key": key, .. } => Some(key)
+    _ => None
+  }
+  guard self.active_source(key?=requested) is Some(source) && read is Some(load) else {
+    return Err("no active row source")
+  }
+  guard input is { "key": String(key), "index": n, "generation": g, .. } &&
+    key == source &&
+    row_number(n, 0, 2147483647) is Some(index) &&
+    row_number(g, 1, 2147483647) is Some(generation) else {
+    return Err("invalid row address")
+  }
+  if activate {
+    guard input is { "rev": rev, "id": String(_), .. } &&
+      rev == Json::number(self.revision.to_double()) else {
+      return Err("stale or missing row target")
+    }
+  }
+  let before = self.revision
+  let row = match load(key, index, generation) {
+    Ok(json) => json
+    Err(message) => return Err(message)
+  }
+  guard self.revision == before else {
+    return Err("UI changed during row read")
+  }
+  guard checked_row(row, key, index, generation)
+    is Some(ActionRow(id~, title~, disabled~, action~, ..)) &&
+    action.event_json is Some(event) else {
+    return Err("not an interactive row")
+  }
+  if activate {
+    guard !disabled && input is { "id": String(expected), .. } && expected == id else {
+      return Err("row changed or disabled")
+    }
+    if action.confirm is Some(_) {
+      self.pending = Some({
+        action,
+        row: Some({ key, index, generation, id, }),
+      })
+    }
+    self.revision += 1L
+    let out = self.state()
+    if self.pending is None {
+      out["event_json"] = event
+    }
+    return Ok(Json::object(out))
+  }
+  let target : Target = {
+    role: "action_row",
+    label: title,
+    disabled,
+    selected: self.row_selection(key, id),
+    binding: Trigger(action),
+  }
+  let out = self.state()
+  out["control"] = target.metadata(id, None)
+  out["index"] = Json(index)
+  out["generation"] = Json(generation)
+  Ok(Json::object(out))
+}
+
+///|
+/// Submit a revision-checked command. Dispatch the returned event_json only
+/// when present. Errors leave modal state and revision intact.
+/// For paged lists use `@rows.command` to supply the row and page readers.
+///
+/// ```mbt check
+/// test {
+///   let session = @ui.UiSession::new()
+///   let button = @ui.ui_button(
+///     "refresh",
+///     Literal("Refresh"),
+///     @ui.ui_dispatch({ "type": "refresh" }),
+///   )
+///   let screen = @ui.ui_screen("home", Literal("Home"), [
+///     @ui.ui_section("main", [Button(button)]),
+///   ])
+///   assert_eq(session.present(screen), Ok(()))
+///   let result = session.command({ "cmd": "activate", "id": "refresh", "rev": 1 })
+///   assert_true(result is { "event_json": { "type": "refresh", .. }, .. })
+/// }
+/// ```
+pub fn UiSession::command(
+  self : UiSession,
+  input : Json,
+  read_row? : (String, Int32, Int32) -> Result[Json, String],
+  read_page? : (String, Int32, Int32, Int32?) -> Result[Json, String],
+) -> Json {
+  let result = match input {
+    Object(obj) =>
+      match obj.get("cmd") {
+        Some(String("inspect")) => return self.inspect_ui()
+        Some(String("state")) => return Json::object(self.state())
+        Some(String("actions")) =>
+          match self.actions(obj, read_page) {
+            Ok(result) => return result
+            Err(message) => Err(message)
+          }
+        Some(String("content")) =>
+          match self.content(obj) {
+            Ok(result) => return result
+            Err(message) => Err(message)
+          }
+        Some(String("rows")) =>
+          match self.row_page(obj, read_page) {
+            Ok(result) => return result
+            Err(message) => Err(message)
+          }
+        Some(String("row_control" | "activate_row" as cmd)) =>
+          match self.row_control(input, cmd == "activate_row", read_row) {
+            Ok(result) => return result
+            Err(message) => Err(message)
+          }
+        Some(String("layout")) =>
+          match self.resolve_layout(input) {
+            Ok(result) => return result
+            Err(msg) => Err(msg)
+          }
+        Some(String("control")) =>
+          match self.lookup(obj, "control") {
+            Err(msg) => Err(msg)
+            Ok((id, option, target)) => {
+              let out = self.state()
+              out["control"] = target.metadata(id, option)
+              if target.binding is Edit(value, ..) {
+                out["value"] = Json(value)
+              }
+              return Json::object(out)
+            }
+          }
+        Some(String(cmd)) => self.transition(cmd, obj, read_row)
+        _ => Err("missing UI command")
+      }
+    _ => Err("expected UI command object")
+  }
+  match result {
+    Err(error) =>
+      Json::object({
+        "ok": Json::boolean(false),
+        "rev": Json::number(self.revision.to_double()),
+        "error": Json::string(error),
+      })
+    Ok(event) => {
+      self.revision += 1L
+      let out = self.state()
+      if event is Some(payload) {
+        out["event_json"] = payload
+      }
+      Json::object(out)
+    }
+  }
+}

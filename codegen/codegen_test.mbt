@@ -263,9 +263,20 @@ test "emit_moonbit qualifies Option/Result and swift_store/kotlin_compose emit v
   assert_true(store.contains("let header: SliceBox<HeaderSlice>"))
   assert_true(store.contains("func dispatch(_ event: SafeEvent)"))
 
-  let compose = @codegen.emit_kotlin_compose(schema, package_name="com.example.safe")
+  let compose = @codegen.emit_kotlin_compose(
+    schema,
+    package_name="com.example.safe",
+  )
   assert_true(compose.contains("package com.example.safe"))
   assert_true(compose.contains("data class SafeSlices("))
-  assert_true(compose.contains("fun rememberSafeSlices(core: DengCore<SafeViewModel>): SafeSlices"))
-  assert_true(compose.contains("core.sliceFlow(\"header\", HeaderSlice.Empty, HeaderSlice::fromJson)"))
+  assert_true(
+    compose.contains(
+      "fun rememberSafeSlices(core: DengCore<SafeViewModel>): SafeSlices",
+    ),
+  )
+  assert_true(
+    compose.contains(
+      "core.sliceFlow(\"header\", HeaderSlice.Empty, HeaderSlice::fromJson)",
+    ),
+  )
 }

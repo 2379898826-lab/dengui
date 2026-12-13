@@ -1,0 +1,16 @@
+[
+  {"cmd":"activate","rev":"current","id":"start"},
+  {"cmd":"clock","expect":{"now_ms":0,"next_ms":1000,"scheduled":2}},
+  {"cmd":"advance","rev":"current","ms":1250,"expect":{"fired":1,"now_ms":1250}},
+  {"cmd":"content","expect":{"title":{"text":"2 s"}}},
+  {"cmd":"activate","rev":"current","id":"start"},
+  {"cmd":"advance","rev":"current","from_ms":1250,"ms":1749,"expect":{"fired":1,"next_ms":3250}},
+  {"cmd":"advance","rev":"current","ms":1,"expect":{"fired":0,"now_ms":3000}},
+  {"cmd":"content","expect":{"title":{"text":"2 s"}}},
+  {"cmd":"advance","rev":"current","ms":1249,"expect":{"fired":1,"next_ms":4250}},
+  {"cmd":"content","expect":{"title":{"text":"1 s"}}},
+  {"cmd":"advance","rev":"current","ms":1,"expect":{"fired":1,"now_ms":4250,"next_ms":null,"scheduled":0}},
+  {"cmd":"content","expect":{"title":{"text":"Ready"}}},
+  {"cmd":"requests","expect":{"total":0}},
+  {"cmd":"audit","expect":{"passed":true,"settled":true,"active_subscriptions":0}}
+]

@@ -51,6 +51,14 @@ pub(all) enum UiIcon {
   Warning
   Shield
   Clock
+  Home
+  Bookmark
+  Settings
+  Heart
+  Plus
+  Trash
+  Calendar
+  Mail
 }
 
 ///|
@@ -118,6 +126,40 @@ pub fn ui_dispatch(
   dismiss_sheet~ : Bool = false,
 ) -> UiAction {
   { event_json: Some(event_json), open_sheet: None, dismiss_sheet, confirm, }
+}
+
+///|
+/// Encode a typed event with its MoonBit ToJson implementation.
+/// For an enum deriving ToJson and FromJson, use `@ui.ui_event(Event::Save)`
+/// and decode with `@ui.decode_event` in the AppSpec. The envelope keeps
+/// array-encoded enum cases distinct from atomic event batches.
+pub fn[Event : ToJson] ui_event(
+  event : Event,
+  confirm? : UiConfirm,
+  dismiss_sheet~ : Bool = false,
+) -> UiAction {
+  ui_dispatch(Json::object({ "event": Json(event) }), confirm~, dismiss_sheet~)
+}
+
+///|
+/// Invert the envelope produced by `ui_event`.
+///
+/// ```mbt check
+/// test {
+///   let action = @ui.ui_event([1, 2])
+///   guard action.event_json is Some(input) else { fail("missing event") }
+///   let result : Result[Array[Int32], String] = @ui.decode_event(input)
+///   assert_eq(result, Ok([1, 2]))
+/// }
+/// ```
+pub fn[Event : FromJson] decode_event(input : Json) -> Result[Event, String] {
+  guard input is { "event": value, .. } else {
+    return Err("expected UI event envelope")
+  }
+  let event : Event = @json.from_json(value) catch {
+    err => return Err("invalid UI event: \{err}")
+  }
+  Ok(event)
 }
 
 ///|
@@ -240,6 +282,22 @@ pub(all) enum UiItem {
     checked~ : Bool,
     action~ : UiAction,
   )
+  TextField(
+    id~ : String,
+    title~ : UiText,
+    value~ : String,
+    placeholder~ : UiText?,
+    disabled~ : Bool,
+  )
+  TextArea(
+    id~ : String,
+    title~ : UiText,
+    value~ : String,
+    placeholder~ : UiText?,
+    disabled~ : Bool,
+    min_lines~ : Int32,
+    max_lines~ : Int32,
+  )
   Picker(
     id~ : String,
     title~ : UiText,
@@ -248,6 +306,8 @@ pub(all) enum UiItem {
     options~ : Array[UiOption],
   )
   Banner(UiBanner)
+  Progress(UiProgress)
+  Graphic(UiGraphic)
   MetricStrip(id~ : String, items~ : Array[UiMetric])
   Button(UiButton)
   EmptyState(
@@ -258,6 +318,49 @@ pub(all) enum UiItem {
     action~ : UiButton?,
   )
   Divider
+}
+
+///|
+/// A read-only row for either a section or a paged source.
+pub fn ui_row(
+  id : String,
+  title : UiText,
+  subtitle? : UiText,
+  value? : UiText,
+  icon? : UiIcon,
+  avatar_seed? : String,
+  tone~ : UiTone = Default,
+) -> UiItem {
+  Row(id~, title~, subtitle~, value~, icon~, avatar_seed~, tone~)
+}
+
+///|
+/// A row with a semantic action. Paged sources require a stable nonempty
+/// ID and an event. Use a section for direct sheet navigation.
+pub fn ui_action_row(
+  id : String,
+  title : UiText,
+  action : UiAction,
+  subtitle? : UiText,
+  value? : UiText,
+  icon? : UiIcon,
+  avatar_seed? : String,
+  tone~ : UiTone = Default,
+  accessory~ : UiAccessory = Empty,
+  disabled~ : Bool = false,
+) -> UiItem {
+  ActionRow(
+    id~,
+    title~,
+    subtitle~,
+    value~,
+    icon~,
+    avatar_seed~,
+    tone~,
+    accessory~,
+    disabled~,
+    action~,
+  )
 }
 
 ///|

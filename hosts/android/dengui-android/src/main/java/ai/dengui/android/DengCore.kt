@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -37,16 +38,23 @@ internal fun serializeJsonValue(value: Any?): String = when (value) {
   else -> JSONObject.quote(value.toString())
 }
 
+/** Source for a semantic list. Publish a new count/generation descriptor
+ * whenever the displayed items, their actions or availability change. */
+interface DengRowProvider {
+  fun sliceFlow(key: String): StateFlow<Any?>
+  fun readRows(key: String, offset: Int, limit: Int, generation: Int): JSONObject
+}
+
 class DengCore<VM>(
   initial: VM,
   private val decodeViewModel: (JSONObject) -> VM,
   val effectRuntime: EffectRuntime,
-  val subscriptionRuntime: SubscriptionRuntime = SubscriptionRuntime(),
+  val subscriptionRuntime: SubscriptionRuntime = SubscriptionRuntime(effectRuntime.appContext),
   private val debugDiagnostics: Boolean = false,
   private val logDecodeError: (String, Throwable) -> Unit = { msg, err ->
     Log.e("DengCore", msg, err)
   },
-) {
+) : DengRowProvider {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -64,6 +72,7 @@ class DengCore<VM>(
 
   private val _slices = MutableStateFlow<Map<String, Any?>>(emptyMap())
   val slices: StateFlow<Map<String, Any?>> = _slices.asStateFlow()
+  @Volatile private var delivering: JSONObject? = null
 
   private val _lastDecodeError = MutableStateFlow<String?>(null)
   val lastDecodeError: StateFlow<String?> = _lastDecodeError.asStateFlow()
@@ -73,6 +82,7 @@ class DengCore<VM>(
 
   private class SliceObserver<T>(
     typed: MutableStateFlow<T>,
+    private val initial: T,
     private val key: String,
     private val decode: (JSONObject) -> T,
     private val onError: (String, String, Throwable) -> Unit,
@@ -82,10 +92,10 @@ class DengCore<VM>(
     val isAlive: Boolean
       get() = typedRef.get() != null
 
-    fun onSlice(obj: JSONObject): Boolean {
+    fun onSlice(obj: JSONObject?): Boolean {
       val target = typedRef.get() ?: return false
       try {
-        target.value = decode(obj)
+        target.value = if (obj == null) initial else decode(obj)
       } catch (t: Throwable) {
         onError("slice observer '$key'", obj.toString(), t)
       }
@@ -93,7 +103,16 @@ class DengCore<VM>(
     }
   }
 
-  private val sliceFlows = ConcurrentHashMap<String, MutableStateFlow<Any?>>()
+  // A returned StateFlow (or a running collect) owns the mutable source.
+  // A screen that goes away must not leave a permanent entry for its key.
+  private class RawFlow(
+    val key: String,
+    flow: MutableStateFlow<Any?>,
+    queue: ReferenceQueue<MutableStateFlow<Any?>>,
+  ) : WeakReference<MutableStateFlow<Any?>>(flow, queue)
+
+  private val releasedFlows = ReferenceQueue<MutableStateFlow<Any?>>()
+  private val sliceFlows = ConcurrentHashMap<String, RawFlow>()
   private val typedSliceUpdaters = ConcurrentHashMap<String, CopyOnWriteArrayList<SliceObserver<*>>>()
   private val effectJobs = ConcurrentHashMap<Int, Job>()
   private val debugStarted = AtomicBoolean(false)
@@ -131,11 +150,42 @@ class DengCore<VM>(
     return list.size
   }
 
-  fun sliceFlow(key: String): StateFlow<Any?> {
-    val flow = sliceFlows.computeIfAbsent(key) {
-      MutableStateFlow(_slices.value[key])
+  private fun reapRawFlows() {
+    while (true) {
+      val ref = releasedFlows.poll() as? RawFlow ?: return
+      // An old reference may be queued after the key has been reopened.
+      sliceFlows.remove(ref.key, ref)
     }
-    return flow.asStateFlow()
+  }
+
+  internal fun rawSliceFlowCount(): Int {
+    reapRawFlows()
+    return sliceFlows.size
+  }
+
+  // An immediate collector can subscribe inside another collector's callback.
+  // It may have missed this step's observer list, while the aggregate snapshot
+  // is published only after delivery. An explicit null is a deletion.
+  private fun currentSlice(key: String): Any? {
+    val delta = delivering
+    if (delta != null && delta.has(key)) return if (delta.isNull(key)) null else delta.get(key)
+    return _slices.value[key]
+  }
+
+  override fun sliceFlow(key: String): StateFlow<Any?> {
+    reapRawFlows()
+    while (true) {
+      val ref = sliceFlows[key]
+      ref?.get()?.let { return it.asStateFlow() }
+      val flow = MutableStateFlow(currentSlice(key))
+      val next = RawFlow(key, flow, releasedFlows)
+      val installed = if (ref == null) {
+        sliceFlows.putIfAbsent(key, next) == null
+      } else {
+        sliceFlows.replace(key, ref, next)
+      }
+      if (installed) return flow.asStateFlow()
+    }
   }
 
   fun <T> sliceFlow(
@@ -143,7 +193,7 @@ class DengCore<VM>(
     initial: T,
     decode: (JSONObject) -> T,
   ): StateFlow<T> {
-    val current = (_slices.value[key] as? JSONObject)?.let { obj ->
+    val current = (currentSlice(key) as? JSONObject)?.let { obj ->
       try {
         decode(obj)
       } catch (t: Throwable) {
@@ -154,6 +204,7 @@ class DengCore<VM>(
     val typed = MutableStateFlow(current)
     val observer = SliceObserver(
       typed = typed,
+      initial = initial,
       key = key,
       decode = decode,
       onError = ::recordDecodeError,
@@ -270,6 +321,17 @@ class DengCore<VM>(
     }
   }
 
+  // Read-only, synchronous query. Never drain the event queue during composition.
+  override fun readRows(key: String, offset: Int, limit: Int, generation: Int): JSONObject {
+    require(offset >= 0 && limit in 1..100 && generation > 0)
+    val request = JSONObject().put("cmd", "slice_page").put("key", key)
+      .put("generation", generation).put("offset", offset).put("limit", limit)
+    if (BuildConfig.DEBUG && Log.isLoggable("DengRows", Log.DEBUG)) {
+      Log.d("DengRows", "offset=$offset limit=$limit generation=$generation")
+    }
+    return JSONObject(NativeBridge.nativeDebug(request.toString()))
+  }
+
   fun handleDebugCommand(line: String): String {
     drainQueue()
     val response = NativeBridge.nativeDebug(line)
@@ -289,6 +351,8 @@ class DengCore<VM>(
   fun close() {
     effectJobs.values.forEach { it.cancel() }
     effectJobs.clear()
+    sliceFlows.clear()
+    reapRawFlows()
     typedSliceUpdaters.clear()
     subscriptionRuntime.stopAll()
     scope.cancel()
@@ -302,6 +366,32 @@ class DengCore<VM>(
       return
     }
     applyStep(step)
+  }
+
+  private fun publishSlices(stepSlices: JSONObject) {
+    if (sliceFlows.isNotEmpty()) reapRawFlows()
+    val updated = _slices.value.toMutableMap()
+    val keys = stepSlices.keys()
+    while (keys.hasNext()) {
+      val k = keys.next()
+      val value = if (stepSlices.isNull(k)) null else stepSlices.get(k)
+      if (value == null) {
+        updated.remove(k)
+      } else {
+        updated[k] = value
+      }
+      sliceFlows[k]?.get()?.value = value
+      if (value == null || value is JSONObject) {
+        typedSliceUpdaters[k]?.let { list ->
+          var hasDead = false
+          for (observer in list) {
+            if (!observer.onSlice(value as? JSONObject)) hasDead = true
+          }
+          if (hasDead) pruneDeadObservers(list)
+        }
+      }
+    }
+    _slices.value = updated
   }
 
   private fun applyStep(step: JSONObject) {
@@ -323,33 +413,13 @@ class DengCore<VM>(
 
     val stepSlices = step.optJSONObject("slices")
     if (stepSlices != null && stepSlices.length() > 0) {
-      val updated = _slices.value.toMutableMap()
-      val keys = stepSlices.keys()
-      while (keys.hasNext()) {
-        val k = keys.next()
-        if (stepSlices.isNull(k)) {
-          updated.remove(k)
-          sliceFlows[k]?.value = null
-        } else {
-          val v = stepSlices.get(k)
-          updated[k] = v
-          sliceFlows[k]?.value = v
-          if (v is JSONObject) {
-            typedSliceUpdaters[k]?.let { list ->
-              var hasDead = false
-              for (observer in list) {
-                if (!observer.onSlice(v)) {
-                  hasDead = true
-                }
-              }
-              if (hasDead) {
-                pruneDeadObservers(list)
-              }
-            }
-          }
-        }
+      val previous = delivering
+      delivering = stepSlices
+      try {
+        publishSlices(stepSlices)
+      } finally {
+        delivering = previous
       }
-      _slices.value = updated
     }
 
     val changed = step.optBoolean("changed", false)
@@ -387,21 +457,22 @@ class DengCore<VM>(
     val job = scope.launch {
       try {
         val result = effectRuntime.run(kind, payload)
-        effectJobs.remove(id)
         if (expectsResult) {
           resolve(id, result)
         }
       } catch (_: CancellationException) {
-        effectJobs.remove(id)
+        // A cancelled request has no callback.
       } catch (t: Throwable) {
-        effectJobs.remove(id)
         if (expectsResult) {
           resolve(id, JSONObject().put("ok", false).put("error", t.message ?: t.toString()))
         }
       }
     }
-    if (id >= 0) {
+    // Main.immediate may finish an effect before launch returns. Also cover
+    // cancellation before the job body starts and reuse of an old request id.
+    if (id >= 0 && !job.isCompleted) {
       effectJobs[id] = job
+      job.invokeOnCompletion { effectJobs.remove(id, job) }
     }
   }
 }

@@ -1,0 +1,18 @@
+[
+  {"cmd": "viewport", "width": 390, "height": 844, "rev": "current", "expect": {"navigation": {"selected": "today", "rail_width": 0}}},
+  {"cmd": "control", "id": "saved", "expect": {"control": {"role": "destination", "selected": false}}},
+  {"cmd": "activate", "id": "open", "rev": "current", "expect": {"sheet": "story"}},
+  {"cmd": "viewport", "width": 1024, "height": 760, "rev": "current", "expect": {"sheet": "story", "split": true, "navigation": {"selected": "today", "rail_width": 208}}},
+  {"cmd": "layout", "expect": {"pane_width": 398, "content_width": 366, "content_leading": 224}},
+  {"cmd": "activate", "id": "save", "rev": "current", "expect": {"sheet": null}},
+  {"cmd": "activate", "id": "saved", "rev": "current", "expect": {"screen": "saved", "navigation": {"selected": "saved"}}},
+  {"cmd": "control", "id": "remove", "expect": {"control": {"disabled": false}}},
+  {"cmd": "activate", "id": "profile", "rev": "current", "expect": {"screen": "profile"}},
+  {"cmd": "edit", "id": "name", "value": "松月", "rev": "current"},
+  {"cmd": "edit", "id": "note", "value": "第一行\r\n第二行🌙", "rev": "current"},
+  {"cmd": "viewport", "width": 1024, "font_scale": 1.5, "reduce_motion": true, "rev": "current", "expect": {"navigation": {"selected": "profile", "rail_width": 0}}},
+  {"cmd": "activate", "id": "saved", "rev": "current"},
+  {"cmd": "activate", "id": "profile", "rev": "current"},
+  {"cmd": "control", "id": "name", "expect": {"value": "松月"}},
+  {"cmd": "control", "id": "note", "expect": {"control":{"role":"text_area"},"value":"第一行\n第二行🌙"}}
+]

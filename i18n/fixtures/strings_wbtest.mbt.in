@@ -1,0 +1,27 @@
+///|
+test "typed translations share a single template with the host" {
+  let zh = KitchenSinkLocale::resolve("  ZH_Hans_CN ")
+  assert_eq(zh, ZhHans)
+  assert_eq(KitchenSinkLocale::resolve("zh_CN"), ZhHans)
+  assert_eq(KitchenSinkLocale::resolve("zh-SG-u-nu-hanidec"), ZhHans)
+  assert_eq(KitchenSinkLocale::resolve("zh-Hant-CN"), En)
+  assert_eq(KitchenSinkLocale::from_tag("zh-CN"), None)
+  assert_eq(zh.text_app_title(), "全功能示例")
+  assert_eq(zh.text_auth_welcome_user(name="林🌙", unread=3), "欢迎，林🌙！你有 3 条未读（100% 已同步）。")
+  let en = KitchenSinkLocale::resolve("fr-CA")
+  assert_eq(en, En)
+  assert_eq(en.text_chat_reordered_repeat(first="{count}", count=7), "{literal} 7 items for {count} (again: {count})")
+  assert_eq(KitchenSinkLocale::resolve("ja-JP").text_auth_sign_in(), "サインイン")
+  assert_eq(KitchenSinkLocale::resolve("ar").text_auth_sign_in(), "تسجيل الدخول")
+  assert_true(zh.text_settings_profile_quote().contains("\n第二行"))
+  assert_true(KitchenSinkI18nKey::AuthWelcomeUser.lookup().contains("{unread}"))
+}
+
+///|
+test "typed messages accept keywords without capturing the receiver or reparsing arguments" {
+  let text = LabelsLocale::resolve("en-US").text_labels_demo(
+    name="{count}", arg_match="a", arg_type="b", arg_arg_type="c", arg__="d",
+    arg_Photo="e", arg_self="f", arg_errdefer="g", arg_lexmatch="h", count=7,
+  )
+  assert_eq(text, "{literal} {count}/a/b/c/d/e/f/g/h/7 {{count}} \\{count} \u{1} 🌙")
+}

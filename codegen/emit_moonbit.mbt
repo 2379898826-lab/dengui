@@ -212,7 +212,8 @@ pub fn emit_moonbit(schema : AppSchema) -> String {
         out = out + "      Result::Ok(\{cname}(\{args}))\n    }\n"
       }
     }
-    out = out + "    other => Result::Err(\"unknown event: \" + other)\n  }\n}\n"
+    out = out +
+      "    other => Result::Err(\"unknown event: \" + other)\n  }\n}\n"
   }
   out
 }

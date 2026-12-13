@@ -709,7 +709,27 @@ fn session_slice(model : ChatRealtimeModel, env : @core.Environment) -> Json {
 }
 
 ///|
-fn messages_slice(model : ChatRealtimeModel) -> Json {
+priv struct MessageInput {
+  peer : String
+  peers : Array[String]
+  messages : Array[ChatMessage]
+}
+
+///|
+// The reducer replaces these arrays on every write, including status changes.
+impl Eq for MessageInput with fn equal(a, b) {
+  a.peer == b.peer &&
+  physical_equal(a.peers, b.peers) &&
+  physical_equal(a.messages, b.messages)
+}
+
+///|
+fn message_input(model : ChatRealtimeModel) -> MessageInput {
+  { peer: model.peer, peers: model.peers, messages: model.messages, }
+}
+
+///|
+fn messages_slice(model : MessageInput) -> Json {
   Json::object({
     "peer": Json::string(model.peer),
     "peers": Json::array(model.peers.map(Json::string)),
@@ -751,7 +771,7 @@ pub fn chat_view_slices(
 ) -> Map[String, Json] {
   {
     "session": session_slice(model, env),
-    "messages": messages_slice(model),
+    "messages": messages_slice(message_input(model)),
     "composer": composer_slice(model),
   }
 }
@@ -761,11 +781,7 @@ pub fn chat_view_model(
   model : ChatRealtimeModel,
   env : @core.Environment,
 ) -> Json {
-  Json::object({
-    "session": session_slice(model, env),
-    "messages": messages_slice(model),
-    "composer": composer_slice(model),
-  })
+  Json::object(chat_view_slices(model, env))
 }
 
 ///|
@@ -814,8 +830,30 @@ pub fn spec() -> @core.AppSpec[ChatRealtimeModel, ChatRealtimeEvent] {
 }
 
 ///|
+/// Construct the same runtime as the iOS and Web hosts.
+/// Use `@testing.TestApp::from_core(@chat_realtime.runtime())` headlessly.
+pub fn runtime() -> @core.Core[ChatRealtimeModel, ChatRealtimeEvent] {
+  let base = spec()
+  @core.Core::with_slices(
+    {
+      ..base,
+      view_slices: fn(m, env) {
+        { "session": session_slice(m, env), "composer": composer_slice(m) }
+      },
+    },
+    {
+      "messages": @core.Slice::select(
+        fn(m, _) { message_input(m) },
+        messages_slice,
+      ),
+    },
+    mirror=true,
+  )
+}
+
+///|
 pub fn register() -> Unit {
-  ignore(@bridge.register(spec()))
+  @bridge.register_core(runtime())
 }
 
 ///|

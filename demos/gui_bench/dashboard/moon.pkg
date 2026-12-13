@@ -1,0 +1,10 @@
+import {
+  "dengui/core",
+  "dengui/ui",
+  "dengui/demos/gui_bench" @orders,
+}
+
+import {
+  "moonbitlang/core/bench",
+  "moonbitlang/core/json",
+} for "test"

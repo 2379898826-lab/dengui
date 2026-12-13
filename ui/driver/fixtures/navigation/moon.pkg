@@ -1,0 +1,9 @@
+import {
+  "dengui/core",
+  "dengui/ui",
+}
+
+import {
+  "dengui/ui/driver",
+  "moonbitlang/core/test",
+} for "test"

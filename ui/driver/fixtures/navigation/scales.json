@@ -1,0 +1,36 @@
+{
+  "taps": ["profile"],
+  "expect": {
+    "screen": "profile",
+    "enabled": ["today", "saved", "profile", "name", "note"],
+    "above": [["name", "note"]]
+  },
+  "cases": [
+    {
+      "name": "phone-large", "target": "web", "width": 390, "height": 874,
+      "font_scale": 1.6, "reduce_motion": true,
+      "expect": {"above": [["note", "profile"]], "min_size": {"name": [160, 44], "note": [160, 78]}}
+    },
+    {
+      "name": "mac-reduced", "target": "macos", "width": 1080, "height": 690,
+      "reduce_motion": true,
+      "expect": {"left_of": [["profile", "name"]], "min_size": {"note": [160, 36]}}
+    },
+    {
+      "name": "iphone-large", "target": "ios", "font_scale": 1.6, "reduce_motion": true,
+      "expect": {"above": [["note", "profile"]], "min_size": {"name": [160, 44], "note": [160, 78]}}
+    },
+    {
+      "name": "android-large", "target": "android", "font_scale": 1.6, "reduce_motion": true,
+      "expect": {"above": [["note", "profile"]], "min_size": {"name": [160, 44], "note": [160, 78]}}
+    },
+    {
+      "name": "iphone-200", "target": "ios", "font_scale": 2, "reduce_motion": true, "dark": true,
+      "expect": {"above": [["note", "profile"]], "min_size": {"name": [160, 44], "note": [160, 90]}}
+    },
+    {
+      "name": "android-200", "target": "android", "font_scale": 2, "reduce_motion": true, "dark": true,
+      "expect": {"above": [["note", "profile"]], "min_size": {"name": [160, 44], "note": [160, 90]}}
+    }
+  ]
+}

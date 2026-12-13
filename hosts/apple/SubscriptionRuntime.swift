@@ -110,10 +110,15 @@ final class SubscriptionRuntime: @unchecked Sendable {
 
   private let lock = NSLock()
   private var entries: [String: Entry] = [:]
-  let session: URLSession
+  private let network: DengResource<URLSession>
+  var session: URLSession { network.value }
 
-  init(session: URLSession = EffectRuntime.makeSharedSession()) {
-    self.session = session
+  convenience init(session: URLSession? = nil) {
+    self.init(network: DengResource { session ?? EffectRuntime.makeSharedSession() })
+  }
+
+  init(network: DengResource<URLSession>) {
+    self.network = network
   }
 
   func apply(_ ops: [SubOpModel], emit: @escaping Emitter) {

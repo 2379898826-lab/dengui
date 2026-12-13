@@ -1,0 +1,508 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/socket",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/test",
+}
+----
+
+///|
+struct Asset {
+  mime : String
+  data : Bytes
+}
+
+///|
+fn content_type(name : String) -> String? {
+  if name == "index.html" {
+    Some("text/html; charset=utf-8")
+  } else if name.has_suffix(".js") {
+    Some("text/javascript; charset=utf-8")
+  } else if name.has_suffix(".css") {
+    Some("text/css; charset=utf-8")
+  } else if name.has_suffix(".wasm") {
+    Some("application/wasm")
+  } else if name.has_suffix(".bin") {
+    Some("application/octet-stream")
+  } else if name.has_suffix(".webmanifest") {
+    Some("application/manifest+json")
+  } else {
+    None
+  }
+}
+
+///|
+// Load compiled public assets before measuring. No request path is ever
+// interpreted as a file name. Both packages are served uncompressed.
+async fn load_site(
+  dir : String,
+  prefix : String,
+  assets : Map[String, Asset],
+) -> Unit {
+  for name in @fs.readdir(dir) {
+    let path = dir + "/" + name
+    let url = prefix + "/" + name
+    match @fs.kind(path, follow_symlink=false) {
+      Directory => load_site(path, url, assets)
+      Regular =>
+        if content_type(name) is Some(mime) {
+          assets[url] = { mime, data: @fs.read_binary(path), }
+        }
+      _ => ()
+    }
+  }
+}
+
+///|
+async fn measure(assets : Map[String, Asset], probe : String) -> Json {
+  let server = @http.Server(@socket.Addr::parse("127.0.0.1:0"))
+  defer server.close()
+  let url = "http://" + server.local_addr().to_string() + "/"
+  let mut reply = Json::null()
+  let requests : Array[Json] = []
+  @async.with_timeout(30000, () => {
+    @async.with_task_group(group => {
+      let args = [
+        "--headless", "--disable-background-networking", "--no-first-run", "--force-device-scale-factor=1",
+        "--window-size=980,1060", "--hide-scrollbars", "--force-prefers-reduced-motion",
+        url,
+      ]
+      let chrome = @env.get_env_var("CHROME_BIN").unwrap_or("google-chrome")
+      let browser = @process.Cmd(chrome, args).spawn(
+        group,
+        no_wait=true,
+        stderr=Discard,
+      )
+      defer browser.cancel()
+      server.run_forever((req, conn) => {
+        match (req.meth, req.path) {
+          (Get, "/") => {
+            conn.send_response(200, "OK", extra_headers={
+              "Content-Type": "text/html; charset=utf-8",
+            })
+            conn.text.write(probe)
+          }
+          (Get, path) if assets.get(path) is Some(asset) => {
+            requests.push(
+              Json::object({
+                "file": Json(path),
+                "bytes": Json(asset.data.length()),
+              }),
+            )
+            conn.send_response(200, "OK", extra_headers={
+              "Content-Type": asset.mime,
+              "Cache-Control": "public, max-age=3600",
+            })
+            conn.write(asset.data[:])
+          }
+          (Post, "/result") => {
+            reply = @json.parse(@utf8.decode(conn.read_all()))
+            conn.send_response(200, "OK")
+            conn.end_response()
+            group.return_immediately()
+          }
+          (Get, "/favicon.ico") => conn.send_response(204, "No Content")
+          _ => conn.send_response(404, "Not Found")
+        }
+      })
+    })
+  })
+  Json::object({ "requests": Json::array(requests), "result": reply })
+}
+
+///|
+let order : ReadOnlyArray[Int32] = [
+  0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0,
+]
+
+///|
+async fn site(dir : String) -> Map[String, Asset] {
+  let assets : Map[String, Asset] = Map([])
+  load_site(dir, "", assets)
+  guard assets.contains("/index.html") else { fail("missing index.html") }
+  assets
+}
+
+///|
+async fn collect(
+  a : String,
+  b : String,
+  tag_a : String,
+  tag_b : String,
+) -> Json {
+  let probe = @fs.read_text("benchmarks/web-orders/probe.html")
+  let sites = [site(a), site(b)]
+  let variants = [tag_a, tag_b]
+  let manifests : Array[Map[String, Int32]] = [Map([]), Map([])]
+  let runs : Array[Json] = []
+  for sequence, i in order {
+    let record = measure(sites[i], probe)
+    guard record is { "requests": Array(paths), "result": result, .. } &&
+      result is { "ready": Number(start, ..), "cases": [_, _], .. } else {
+      fail("launch failed: " + record.stringify())
+    }
+    let files : Map[String, Int32] = Map([])
+    for file in paths {
+      guard file is { "file": String(name), .. } &&
+        sites[i].get(name) is Some(asset) else {
+        fail("unexpected response")
+      }
+      files[name] = files.get(name).unwrap_or(0) + asset.data.length()
+    }
+    if manifests[i].is_empty() {
+      manifests[i] = files
+    } else if manifests[i] != files {
+      fail("inconsistent downloads: " + Json(files).stringify())
+    }
+    runs.push(Json::object({ "variant": Json(variants[i]), "sample": result }))
+    println("\{sequence+1} \{variants[i]} ready \{start} ms")
+  }
+  Json::object({
+    "schema": 1,
+    "variants": Json(variants),
+    "files": Json(manifests),
+    "runs": Json::array(runs),
+  })
+}
+
+///|
+#derive(FromJson)
+struct Attempt {
+  height : Int32
+  top : Int32
+  viewport : Int32
+  first : Int32
+  last : Int32
+  end : Bool
+}
+
+///|
+#derive(FromJson)
+struct Workload {
+  count : Int32
+  reverse : Array[Double]
+  select : Array[Double]
+  attempts : Array[Attempt]
+  frames : Array[Double]
+  active : Int32
+  visible : Array[Int32]
+}
+
+///|
+#derive(FromJson)
+struct Sample {
+  version : String
+  width : Int32
+  height : Int32
+  scale : Double
+  reduced : Bool
+  ready : Double
+  y : Double
+  active : Int32
+  cases : Array[Workload]
+}
+
+///|
+#derive(FromJson)
+struct Run {
+  variant : String
+  sample : Sample
+}
+
+///|
+#derive(FromJson)
+struct Report {
+  schema : Int32
+  variants : Array[String]
+  files : Array[Map[String, Int32]]
+  runs : Array[Run]
+}
+
+///|
+fn stats(v : Array[Double]) -> Json {
+  v.sort()
+  let n = v.length()
+  Json::object({
+    "n": Json(n),
+    "p50": Json(v[(n - 1) / 2]),
+    "p95": Json(v[n - 1 - n / 20]),
+    "max": Json(v[n - 1]),
+  })
+}
+
+///|
+fn check_case(c : Workload, count : Int32) -> Unit raise {
+  guard c.count == count &&
+    c.select.length() == 8 &&
+    c.reverse.length() == 8 &&
+    c.attempts.length() == 3 &&
+    c.frames.length() == (if count == 10000 { 48 } else { 0 }) &&
+    c.active >= c.visible.length() &&
+    c.visible.length() > 0 &&
+    (c.select + c.reverse).all(t => t.is_finite() && t >= 0.0) &&
+    c.frames.all(t => t.is_finite() && t > 0.0) else {
+    fail("missing action, end probe or frame sample")
+  }
+  for j, index in c.visible {
+    guard index >= 0 && index < count && (j == 0 || c.visible[j - 1] < index) else {
+      fail("invalid visible row order")
+    }
+  }
+  // A stationary list can produce perfect frame intervals. The scroll
+  // phase must advance into the body, and a top reset must show row zero.
+  let moved = if count == 10000 { c.visible[0] > 10 } else { c.visible[0] == 0 }
+  guard moved else { fail("scroll did not reach the expected region") }
+  for a in c.attempts {
+    guard a.height > a.viewport &&
+      a.viewport > 0 &&
+      a.top > 0 &&
+      a.top <= a.height &&
+      a.first >= 0 &&
+      a.first <= a.last &&
+      a.last < count &&
+      (!a.end || a.last == count - 1) else {
+      fail("invalid scroll extent or visible row range")
+    }
+  }
+  let last = c.attempts[2]
+  guard (last.height - last.top - last.viewport).abs() <= 1 else {
+    fail("scrollbar did not settle at its physical end")
+  }
+}
+
+///|
+fn summary(r : Report) -> Json raise {
+  guard r.schema == 1 &&
+    r.variants is [a, b] &&
+    a != b &&
+    a != "" &&
+    b != "" &&
+    r.files.length() == 2 &&
+    r.runs.length() == order.length() else {
+    fail("expected two complete interleaved runs")
+  }
+  let version = r.runs[0].sample.version
+  for j, run in r.runs {
+    let s = run.sample
+    guard run.variant == r.variants[order[j]] &&
+      version != "" &&
+      s.version == version &&
+      s.width == 390 &&
+      s.height == 820 &&
+      s.scale == 1.0 &&
+      s.reduced &&
+      s.ready.is_finite() &&
+      s.ready > 0.0 &&
+      s.active > 0 &&
+      s.y >= 0.0 &&
+      s.y < 820.0 &&
+      s.cases is [million, small] else {
+      fail("invalid order, viewport or browser at \{j}")
+    }
+    check_case(million, 1000000)
+    check_case(small, 10000)
+  }
+  let result : Array[Json] = []
+  for i, label in r.variants {
+    let files = r.files[i]
+    guard files.contains("/index.html") && files.values().all(n => n > 0) else {
+      fail("missing download sizes")
+    }
+    let runs = r.runs.filter(v => v.variant == label).map(v => v.sample)
+    let sizes : Array[Json] = []
+    for j in 0..<2 {
+      let cases = runs.map(run => run.cases[j])
+      let end = cases.map(c => c.attempts[2])
+      sizes.push(
+        Json::object({
+          "count": Json(cases[0].count),
+          "select_ms": stats(cases.map(c => c.select).flatten()),
+          "reverse_ms": stats(cases.map(c => c.reverse).flatten()),
+          "final_attempts": Json(end.length()),
+          "last_row": Json(end.filter(v => v.end).length()),
+          "largest_visible_index": Json(
+            end.fold(init=0, (i, v) => i.max(v.last)),
+          ),
+        }),
+      )
+    }
+    result.push(
+      Json::object({
+        "variant": Json(label),
+        "bytes": Json(
+          files
+          .values()
+          .fold(init=0L, (acc, n) => acc + n.to_int64())
+          .to_double(),
+        ),
+        "ready_ms": stats(runs.map(s => s.ready)),
+        "frame_10k_ms": stats(runs.map(s => s.cases[1].frames).flatten()),
+        "cases": Json::array(sizes),
+      }),
+    )
+  }
+  Json::array(result)
+}
+
+///|
+#derive(FromJson)
+struct TransferBatch {
+  size : Int32
+  iterations : Int32
+  wire_ns : Array[Double]
+  direct_ns : Array[Double]
+}
+
+///|
+fn transfer_stats(data : Json) -> Json raise {
+  guard data
+    is {
+      "ok": true,
+      "version": String(browser),
+      "count": Number(n, ..),
+      "cases": values,
+      ..
+    } &&
+    browser.contains("Chrome/") &&
+    n >= 100 &&
+    n <= 2147483647.0 &&
+    n.floor() == n else {
+    fail("expected a completed browser row transfer test")
+  }
+  let cases : Array[TransferBatch] = @json.from_json(values)
+  guard cases.length() == 3 else { fail("missing transfer size") }
+  let result = []
+  for i, size in [1, 16, 64] {
+    let batch = cases[i]
+    guard batch.size == size && batch.iterations == 3200 / size else {
+      fail("unexpected browser transfer workload")
+    }
+    for samples in [batch.wire_ns, batch.direct_ns] {
+      guard samples.length() == 16 && samples.all(v => v > 0 && v.is_finite()) else {
+        fail("incomplete row transfer samples")
+      }
+    }
+    result.push(
+      Json::object({
+        "size": Json(size),
+        "wire_ns": stats(batch.wire_ns),
+        "direct_ns": stats(batch.direct_ns),
+      }),
+    )
+  }
+  Json::array(result)
+}
+
+///|
+async fn main {
+  match @env.args() {
+    [_, "bridge", dir] => {
+      let data = measure(
+        site(dir),
+        @fs.read_text("benchmarks/web-orders/bridge.html"),
+      )
+      guard data is { "result": { "ok": true, .. } as result, .. } else {
+        fail("row transfer test failed: " + data.stringify())
+      }
+      ignore(transfer_stats(result))
+      println(result.stringify())
+    }
+    [_, "probe", dir] =>
+      println(
+        measure(site(dir), @fs.read_text("benchmarks/web-orders/probe.html")).stringify(),
+      )
+    [_, "collect", name_a, a, name_b, b, out] => {
+      guard name_a != name_b && !@fs.exists(out) else {
+        fail("expected distinct names and new report path")
+      }
+      let report = collect(a, b, name_a, name_b)
+      let overview = summary(@json.from_json(report))
+      @fs.write_text(out, report.stringify() + "\n")
+      println(overview.stringify())
+    }
+    [_, "verify", path] => {
+      let raw = @json.parse(@fs.read_text(path))
+      if raw is { "cases": _, "ok": _, .. } {
+        println(transfer_stats(raw).stringify())
+      } else {
+        println(summary(@json.from_json(raw)).stringify())
+      }
+    }
+    _ =>
+      fail(
+        "use verify <report>, probe or bridge <web-directory>, or collect <label> <dir> <label> <dir> <output>",
+      )
+  }
+}
+
+///|
+test "reject incomplete gestures while retaining a missed end of list" {
+  let attempt : Attempt = {
+    height: 9000,
+    top: 8180,
+    viewport: 820,
+    first: 5,
+    last: 14,
+    end: false,
+  }
+  let sample : Workload = {
+    count: 10000,
+    select: Array::make(8, 1.0),
+    reverse: Array::make(8, 1.5),
+    attempts: Array::make(3, attempt),
+    frames: Array::make(48, 16.7),
+    active: 14,
+    visible: [37, 38, 39],
+  }
+  check_case(sample, 10000)
+  @test.assert_raise(() => check_case({ ..sample, reverse: [], }, 10000))
+  @test.assert_raise(() => check_case({ ..sample, visible: [9, 6], }, 10000))
+  @test.assert_raise(() => check_case({ ..sample, visible: [0, 1], }, 10000))
+  @test.assert_raise(() => check_case({ ..sample, frames: [16.7], }, 10000))
+  sample.attempts[1] = { ..attempt, end: true, }
+  @test.assert_raise(() => check_case(sample, 10000))
+  assert_true(stats([9.0, 1.0, 3.0, 8.0]) is { "p50": 3, "p95": 9, .. })
+}
+
+///|
+test "transfer reports require the complete, equal-size workload" {
+  fn batch(size : Int32, iterations : Int32, n : Int32) -> Json {
+    {
+      "size": Json(size),
+      "iterations": Json(iterations),
+      "wire_ns": Json(Array::make(n, 2000.0)),
+      "direct_ns": Json(Array::make(n, 1000.0)),
+    }
+  }
+  fn run(first : Json) -> Json raise {
+    transfer_stats({
+      "ok": true,
+      "version": "Chrome/158",
+      "count": 1000000,
+      "cases": [first, batch(16, 200, 16), batch(64, 50, 16)],
+    })
+  }
+  assert_true(
+    run(batch(1, 3200, 16))
+    is [
+      {
+        "size": 1,
+        "direct_ns": { "p50": 1000, .. },
+        "wire_ns": { "p95": 2000, .. },
+        ..
+      },
+      _,
+      _,
+    ],
+  )
+  @test.assert_raise(() => run(batch(1, 3200, 15)))
+  @test.assert_raise(() => run(batch(1, 1600, 16)))
+  @test.assert_raise(() => run(batch(2, 3200, 16)))
+  @test.assert_raise(() => run({ "size": 1 }))
+}

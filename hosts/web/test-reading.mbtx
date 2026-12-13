@@ -1,0 +1,108 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/io",
+  "moonbitlang/core/async/process" @shell,
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+}
+----
+
+///|
+async fn main {
+  let chrome = @env.get_env_var("CHROME_BIN").unwrap_or("google-chrome")
+  let out = "dist/web/reading"
+  let file = @fs.realpath("dist/web/reading.html")
+  let preview = @shell.Cmd(
+    chrome,
+    [
+      "--headless",
+      "--disable-background-networking",
+      "--dump-dom",
+      "file://" + file,
+    ],
+    accepted_exit_code=code => code == 0,
+  ).run(stdout=Collect)
+  if !preview.stdout_text().contains("data-du-id=\"log\"") {
+    fail("offline reading.html did not mount")
+  }
+  println("Offline HTML mounted")
+  let fixtures = Json::object({
+    "inventory": @json.parse(
+      @fs.read_text("ui/rows/__snapshot__/inventory.json"),
+    ),
+    "detail": @json.parse(
+      @fs.read_text("ui/driver/fixtures/__snapshot__/detail.json"),
+    ),
+    "split": @json.parse(
+      @fs.read_text("ui/driver/fixtures/__snapshot__/split.json"),
+    ),
+    "timeline": @json.parse(@fs.read_text("ui/__snapshot__/row_motion.json")),
+    "grid": @json.parse(@fs.read_text("ui/__snapshot__/grid.json")),
+    "graphics": @json.parse(
+      @fs.read_text("ui/driver/fixtures/graphics/__snapshot__/graphics.json"),
+    ),
+    "progress": @json.parse(
+      @fs.read_text("ui/driver/fixtures/progress/__snapshot__/progress.json"),
+    ),
+  })
+  @fs.write_text(out + "/fixtures.json", fixtures.stringify())
+  defer @fs.remove(out + "/fixtures.json", allow_missing=true)
+  @fs.write_text(
+    out + "/test.html",
+    @fs.read_text("hosts/web/reading.test.html"),
+  )
+  defer @fs.remove(out + "/test.html", allow_missing=true)
+  @fs.write_text(
+    out + "/viewport.html",
+    @fs.read_text("hosts/web/reading.viewport.html"),
+  )
+  defer @fs.remove(out + "/viewport.html", allow_missing=true)
+  @async.with_task_group(group => {
+    let server = @shell.Cmd("python3", [
+      "-u", "-m", "http.server", "0", "--bind", "127.0.0.1", "--directory", out,
+    ]).spawn(group, stdout=Collect, no_wait=true)
+    defer server.cancel()
+    let line = @io.Utf8Reader(server.stdout).read_line()
+    guard line is Some(status) &&
+      status.split(" ").map(v => v.to_owned()).to_array()
+      is ["Serving", "HTTP", "on", _, "port", port, ..] else {
+      fail("could not start the test server")
+    }
+    for width in ["320", "360", "771", "772", "1024"] {
+      let result = @shell.Cmd(
+        chrome,
+        [
+          "--headless",
+          "--no-first-run",
+          if width == "360" {
+            "--force-prefers-reduced-motion"
+          } else {
+            "--force-device-scale-factor=1"
+          },
+          "--disable-background-networking",
+          "--window-size=1200,1000",
+          "--dump-dom",
+          "http://127.0.0.1:" + port + "/viewport.html?width=" + width,
+        ],
+        accepted_exit_code=code => code == 0,
+      ).run(stdout=Collect)
+      let html = result.stdout_text()
+      if !html.contains("data-result=\"pass\"") {
+        fail(
+          "semantic browser checks failed: " +
+          html[:html.length().min(800)].to_owned(),
+        )
+      }
+      let detail = html
+        .split(">")
+        .find_first(s => s.has_prefix("First history read"))
+      let counts = match detail {
+        Some(line) => line.split("<").next().unwrap().to_owned()
+        None => "No history sample"
+      }
+      println("semantic DOM checks passed at " + width + "px. " + counts)
+    }
+  })
+}

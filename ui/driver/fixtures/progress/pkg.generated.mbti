@@ -1,0 +1,23 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "dengui/ui/driver/fixtures/progress"
+
+import {
+  "dengui/core",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn runtime() -> @core.Core[Int32?, Event]
+
+// Errors
+
+// Types and methods
+#derive(@json.FromJson, @json.ToJson)
+pub(all) enum Event {
+  Advance
+  Reset
+}
+
+// Type aliases
+
+// Traits

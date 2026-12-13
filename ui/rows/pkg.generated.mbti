@@ -1,0 +1,21 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "dengui/ui/rows"
+
+import {
+  "dengui/core",
+  "dengui/ui",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn[Model, Event] command(@ui.UiSession, @core.Core[Model, Event], @json.Json) -> @json.Json
+
+pub fn[Model, Key : Eq] source((Model, @core.Environment) -> Key, count~ : (Key) -> Int32, item~ : (Key, Int32) -> @ui.UiItem) -> @core.Slice[Model]
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

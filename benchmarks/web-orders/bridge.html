@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Dengui Web row transfer test</title>
+<script type="module">
+async function test() {
+  const bundle = await import('./bundle.js');
+  const { createDengCore } = await import('./deng-core.js');
+  const core = createDengCore(bundle);
+  core.start();
+  const source = Object.entries(core.getSlices()).find(([,s]) =>
+    Number.isInteger(s?.generation) && s.count >= 100);
+  if (!source) throw new Error('Expected an indexed list with at least 100 rows');
+  const [key,{count,generation}] = source;
+  const {readRows} = bundle.deng_web_host();
+  const wire = (offset,limit,g) => JSON.parse(bundle.deng_rows(key,offset,limit,g));
+  const direct = (offset,limit,g) => readRows(key,offset,limit,g);
+  const check = (condition,why) => { if (!condition) throw Error(why); };
+  const version = core.getRev();
+  for (const [offset,n,g] of [[0,16,generation],[count-1,100,generation],[count,1,generation],
+      [0,1,generation+1],[-1,2,generation],[0,0,generation],[0,101,generation]]) {
+    const expected = wire(offset,n,g), actual = direct(offset,n,g);
+    check(JSON.stringify(actual) === JSON.stringify(expected),'Page data differs from JSON');
+    if (expected.ok) {
+      if (actual.items.length) actual.items[0].id = 'mutated';
+      actual.items.push(null);
+      check(JSON.stringify(core.readRows(key,offset,n,g)) === JSON.stringify(expected),'Mutable page leaked');
+    } else {
+      let rejected = false;
+      try { core.readRows(key,offset,n,g); } catch { rejected = true; }
+      check(rejected,'Invalid page accepted');
+    }
+  }
+  const cases = [];
+  for (const size of [1,16,64]) {
+    const iterations = Math.ceil(3200 / size);
+    const times = [[],[]];
+    const variants = [wire,direct];
+    let sum = 0;
+    // Same data, same runtime. Time complete reads including JSON.parse
+    // on the wire path. Keep the first four batches out of both samples.
+    for (let i=0;i<36;i++) {
+      const variant = [0,1,1,0,1,0,0,1][i%8], read = variants[variant];
+      const start = performance.now();
+      for (let j=0;j<iterations;j++) {
+        const offset = (j * 7919) % (count-size+1);
+        const result = read(offset,size,generation);
+        sum += result.items.length + result.offset - offset;
+      }
+      if (i>=4) times[variant].push(Math.round((performance.now()-start)*1000000/iterations));
+    }
+    check(sum === iterations*36*size && core.getRev() === version,'Read changed state or returned short page');
+    cases.push({size,iterations,wire_ns:times[0],direct_ns:times[1]});
+  }
+  return {ok:true,version:navigator.userAgent,count,cases};
+}
+test().catch(error=>({ok:false,error:String(error)})).then(result=>
+  fetch('/result',{method:'POST',body:JSON.stringify(result)}));
+</script>
+</html>

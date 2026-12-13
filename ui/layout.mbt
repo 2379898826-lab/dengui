@@ -1,0 +1,577 @@
+///|
+/// Timing curves use the standard CSS cubic Bézier control points.
+#derive(Eq, Debug, FromJson, ToJson)
+pub(all) enum UiCurve {
+  Linear
+  EaseOut
+  EaseInOut
+}
+
+///|
+/// Entry transforms. Rise uses logical units and Scale uses a percentage.
+#derive(Eq, Debug)
+pub(all) enum UiEffect {
+  Fade
+  Rise(Int32)
+  Scale(Int32)
+}
+
+///|
+#derive(Eq, Debug, FromJson, ToJson)
+pub struct UiMotion {
+  ms : Int32
+  curve : UiCurve
+  fade : Bool
+  rise : Int32
+  scale : Int32
+}
+
+///|
+/// Compose simultaneous effects. The last value of each kind wins.
+/// Example: `@ui.motion(180, [Fade, Rise(6), Scale(98)], curve=EaseOut)`.
+pub fn motion(
+  ms : Int32,
+  effects : Array[UiEffect],
+  curve~ : UiCurve = EaseOut,
+) -> UiMotion {
+  let mut fade = false
+  let mut rise = 0
+  let mut scale = 100
+  for effect in effects {
+    match effect {
+      Fade => fade = true
+      Rise(amount) => rise = amount.clamp(min=-128, max=128)
+      Scale(percent) => scale = percent.clamp(min=50, max=150)
+    }
+  }
+  { ms: ms.clamp(min=0, max=1000), curve, fade, rise, scale, }
+}
+
+///|
+/// An ordered group of sections. The controls stay in the semantic tree.
+pub struct UiGroup {
+  priv sections : Array[UiSection]
+  priv columns : Int32
+  priv minimum : Int32?
+  priv motion : UiMotion?
+}
+
+///|
+/// Create an adaptive group, for example `@ui.grid([summary, settings], columns=2)`.
+pub fn grid(
+  sections : Array[UiSection],
+  columns~ : Int32 = 2,
+  min_column? : Int32,
+  motion? : UiMotion,
+) -> UiGroup {
+  {
+    sections,
+    columns: columns.clamp(min=1, max=12),
+    minimum: min_column,
+    motion,
+  }
+}
+
+///|
+/// Stack full-width sections, for example `@ui.stack([summary, footer])`.
+pub fn stack(sections : Array[UiSection], motion? : UiMotion) -> UiGroup {
+  grid(sections, columns=1, motion?)
+}
+
+///|
+#derive(FromJson, ToJson)
+priv struct GroupSpec {
+  count : Int32
+  columns : Int32
+  min_column : Int32
+  motion : UiMotion
+}
+
+///|
+/// Localized defaults for sheet dismissal, confirmation cancellation
+/// and banner retries. Per-control labels take precedence.
+#derive(Eq, Debug, FromJson, ToJson)
+pub(all) struct UiLabels {
+  done : String
+  cancel : String
+  retry : String
+}
+
+///|
+/// Layout metadata is parallel to the existing flat screen. Older hosts
+/// continue to see the same sections, actions and sheets in source order.
+pub struct UiLayout {
+  screen : UiScreen
+  style : UiStyle
+  priv labels : UiLabels?
+  priv navigation : NavigationSpec?
+  priv presentation : SheetPresentation?
+  priv row_source : String?
+  priv selected_row : String?
+  priv sheet_rows : Map[String, String]
+  priv groups : Array[GroupSpec]
+}
+
+///|
+/// Compose a screen once for all hosts. Empty groups are omitted.
+/// Use `rows="entries"` to append an indexed list to the page, or
+/// `sheet_rows={ "history": "entries" }` for a sheet. Register each
+/// `@rows.source` under its slice key. No list items enter the page JSON.
+/// Set `selected_row` to a stable page row ID. The host marks that row
+/// when it becomes visible. Changing selection needs no new row generation.
+///
+/// ```mbt check
+/// test {
+///   let top = @ui.ui_section("summary", [Divider])
+///   let page = @ui.ui_page("home", Literal("Home"), [
+///     @ui.stack([top], motion=@ui.motion(180, [Fade, Rise(4)])),
+///   ])
+///   assert_eq(page.screen.sections, [top])
+/// }
+/// ```
+pub fn ui_page(
+  id : String,
+  title : UiText,
+  groups : Array[UiGroup],
+  style~ : UiStyle = UiStyle::default(),
+  labels? : UiLabels,
+  title_mode~ : UiTitleMode = Large,
+  sheets~ : Array[UiSheet] = [],
+  navigation? : UiNavigation,
+  rows? : String,
+  selected_row? : String,
+  sheet_rows~ : Map[String, String] = {},
+) -> UiLayout {
+  let sections : Array[UiSection] = []
+  let specs : Array[GroupSpec] = []
+  let theme = if style.valid() { style } else { UiStyle::default() }
+  if navigation is Some(nav) {
+    sections.push(nav.section)
+    specs.push({
+      count: 1,
+      columns: 1,
+      min_column: theme.min_column,
+      motion: motion(0, []),
+    })
+  }
+  for group in groups {
+    if group.sections.is_empty() {
+      continue
+    }
+    sections.append(group.sections)
+    let effect = group.motion.unwrap_or(motion(theme.motion_ms, [Fade]))
+    specs.push({
+      count: group.sections.length(),
+      columns: group.columns,
+      min_column: group.minimum
+      .unwrap_or(theme.min_column)
+      .clamp(min=120, max=2048),
+      motion: if theme.motion_ms == 0 {
+        { ..effect, ms: 0, }
+      } else {
+        effect
+      },
+    })
+  }
+  {
+    screen: ui_screen(id, title, sections, title_mode~, sheets~),
+    style: theme,
+    labels,
+    navigation: navigation.map(nav => nav.spec),
+    presentation: None,
+    groups: specs,
+    row_source: rows,
+    selected_row,
+    sheet_rows: sheet_rows.copy(),
+  }
+}
+
+///|
+priv struct SheetPresentation {
+  id : String
+  on_dismiss : Json
+  split : Bool
+}
+
+///|
+/// Show a sheet while the model has a selection. A native dismissal
+/// dispatches the typed event. Clear the selection in the reducer.
+/// Give each distinct detail its own ID. An action that dispatches its
+/// own event and closes the sheet sends only that action's event.
+///
+/// `page.present_sheet(detail, on_dismiss=Close(id))` works with ordinary
+/// controls, deep links and paged actions. Pass `rows="lines"` to give
+/// the detail its own indexed source.
+pub fn[Event : ToJson] UiLayout::present_sheet(
+  self : UiLayout,
+  sheet : UiSheet,
+  on_dismiss~ : Event,
+  rows? : String,
+) -> UiLayout {
+  self.presented(sheet, Json(on_dismiss), rows, split=false)
+}
+
+///|
+/// Show one selection as a sheet or as an adjacent detail pane. Pass the
+/// environment supplied to the view. Each pane needs its own insets and at
+/// least `min_column` logical units of content at normal text size. The
+/// same reducer handles closing either presentation. Resizing never closes
+/// the selection. Use distinct control IDs across the two visible panes.
+///
+/// `page.present_detail(detail, env~, on_dismiss=Close(id), rows="lines")`
+pub fn[Event : ToJson] UiLayout::present_detail(
+  self : UiLayout,
+  detail : UiSheet,
+  env~ : @core.Environment,
+  on_dismiss~ : Event,
+  rows? : String,
+  min_column? : Int32,
+) -> UiLayout {
+  let s = self.style
+  let content = min_column.unwrap_or(s.min_column).clamp(min=120, max=2048)
+  let pane = content.to_double() * env.font_scale.max(1.0) +
+    2.0 * s.inset.to_double()
+  let rail = self.navigation.map(nav => nav.rail_width).unwrap_or(0)
+  let split = env.safe_width() - rail.to_double() >=
+    2.0 * pane + s.gap.to_double() &&
+    pane <= s.max_width.to_double()
+  self.presented(detail, Json(on_dismiss), rows, split~)
+}
+
+///|
+fn UiLayout::presented(
+  self : UiLayout,
+  sheet : UiSheet,
+  event : Json,
+  rows : String?,
+  split~ : Bool,
+) -> UiLayout {
+  let sheets = self.screen.sheets.copy()
+  sheets.push(sheet)
+  let sheet_rows = self.sheet_rows.copy()
+  if rows is Some(source) {
+    sheet_rows[sheet.id] = source
+  }
+  {
+    ..self,
+    screen: { ..self.screen, sheets, },
+    sheet_rows,
+    presentation: Some({
+      id: sheet.id,
+      on_dismiss: Json::object({ "event": event }),
+      split,
+    }),
+  }
+}
+
+///|
+/// Emit `page.to_json_value()` as a named slice.
+pub fn UiLayout::to_json_value(self : UiLayout) -> Json {
+  let json = self.screen.styled(self.style)
+  if json is Object(obj) {
+    obj["layout"] = Json(self.groups)
+    if self.labels is Some(labels) {
+      obj["labels"] = Json(labels)
+    }
+    if self.navigation is Some(nav) {
+      obj["navigation"] = Json(nav)
+    }
+    if self.presentation is Some(p) {
+      let presentation : Map[String, Json] = {
+        "id": Json(p.id),
+        "on_dismiss": p.on_dismiss,
+      }
+      if p.split {
+        presentation["split"] = true
+      }
+      obj["presentation"] = Json::object(presentation)
+    }
+    if self.row_source is Some(key) {
+      obj["row_source"] = Json(key)
+    }
+    if self.selected_row is Some(id) {
+      obj["selected_row"] = Json(id)
+    }
+    if !self.sheet_rows.is_empty() {
+      obj["sheet_rows"] = Json(self.sheet_rows)
+    }
+  }
+  json
+}
+
+///|
+fn read_groups(
+  value : Json,
+  screen : UiScreen,
+  style : UiStyle?,
+) -> Result[Array[GroupSpec], String] {
+  guard value is { "layout": raw, .. } else {
+    if screen.sections.is_empty() {
+      return Ok([])
+    }
+    return Ok([
+      {
+        count: screen.sections.length(),
+        columns: if style is Some(_) {
+          2
+        } else {
+          1
+        },
+        min_column: style.map(s => s.min_column).unwrap_or(360),
+        motion: motion(style.map(s => s.motion_ms).unwrap_or(0), [Fade]),
+      },
+    ])
+  }
+  guard style is Some(theme) else { return Err("layout requires style") }
+  let groups : Array[GroupSpec] = @json.from_json(raw) catch {
+    _ => return Err("invalid layout")
+  }
+  let mut remaining = screen.sections.length()
+  for i, g in groups {
+    let m = g.motion
+    if g.count < 1 ||
+      g.count > remaining ||
+      g.columns < 1 ||
+      g.columns > 12 ||
+      g.min_column < 120 ||
+      g.min_column > 2048 ||
+      m.ms < 0 ||
+      m.ms > 1000 ||
+      (theme.motion_ms == 0 && m.ms != 0) ||
+      m.rise < -128 ||
+      m.rise > 128 ||
+      m.scale < 50 ||
+      m.scale > 150 {
+      return Err("invalid layout group " + i.to_string())
+    }
+    remaining -= g.count
+  }
+  if remaining != 0 {
+    return Err("layout does not cover every section")
+  }
+  Ok(groups)
+}
+
+///|
+/// Validate the complete wire payload before replacing the current session.
+/// Example: `let result = session.present_json(step.slices["journal"])`.
+pub fn UiSession::present_json(
+  self : UiSession,
+  value : Json,
+) -> Result[Unit, String] {
+  let screen = match UiScreen::from_json_value(value) {
+    Err(msg) => return Err(msg)
+    Ok(screen) => screen
+  }
+  let style = match UiStyle::read(value) {
+    Err(msg) => return Err(msg)
+    Ok(style) => style
+  }
+  let groups = match read_groups(value, screen, style) {
+    Err(msg) => return Err(msg)
+    Ok(groups) => groups
+  }
+  let labels : UiLabels? = match value {
+    { "labels": raw, .. } => {
+      let labels : UiLabels = @json.from_json(raw) catch {
+        _ => return Err("invalid page labels")
+      }
+      Some(labels)
+    }
+    _ => None
+  }
+  let navigation : NavigationSpec? = match value {
+    { "navigation": raw, "layout": _, .. } => {
+      let spec : NavigationSpec = @json.from_json(raw) catch {
+        _ => return Err("invalid navigation")
+      }
+      Some(spec)
+    }
+    { "navigation": _, .. } => return Err("navigation requires layout")
+    _ => None
+  }
+  let row_source = match value {
+    { "row_source": String(key), .. } => Some(key)
+    { "row_source": _, .. } => return Err("invalid page row source")
+    _ => None
+  }
+  let selected_row = match value {
+    { "selected_row": String(id), .. } => Some(id)
+    { "selected_row": _, .. } => return Err("invalid selected row")
+    _ => None
+  }
+  let presentation : SheetPresentation? = match value {
+    {
+      "presentation": {
+        "id": String(id),
+        "on_dismiss": on_dismiss,
+        "split"? : value,
+        ..
+      },
+      ..
+    } => {
+      let split = match value {
+        Some(True) => true
+        None | Some(False) => false
+        _ => return Err("invalid split presentation")
+      }
+      Some({ id, on_dismiss, split, })
+    }
+    { "presentation": _, .. } => return Err("invalid sheet presentation")
+    _ => None
+  }
+  let sheet_rows : Map[String, String] = if value is { "sheet_rows": raw, .. } {
+    @json.from_json(raw) catch {
+      _ => return Err("invalid sheet row sources")
+    }
+  } else {
+    {}
+  }
+  self.install_layout(
+    {
+      screen,
+      labels,
+      navigation,
+      presentation,
+      row_source,
+      selected_row,
+      sheet_rows,
+      style: style.unwrap_or(UiStyle::default()),
+      groups,
+    },
+    styled=style is Some(_),
+  )
+}
+
+///|
+fn UiLayout::covers_sections(self : UiLayout) -> Bool {
+  self.groups.fold(init=0, (n, g) => n + g.count) ==
+  self.screen.sections.length()
+}
+
+///|
+/// Install a typed page directly in a headless session, without a JSON round trip.
+/// Example: `let result = session.present_layout(layout(model))`.
+pub fn UiSession::present_layout(
+  self : UiSession,
+  page : UiLayout,
+) -> Result[Unit, String] {
+  // The screen exposes a mutable section array. Snapshot its order before
+  // retaining group offsets so future edits cannot invalidate a layout query.
+  guard page.covers_sections() else {
+    return Err("layout does not cover every section")
+  }
+  let sections = page.screen.sections.copy()
+  self.install_layout({ ..page, screen: { ..page.screen, sections, }, })
+}
+
+///|
+fn UiSession::install_layout(
+  self : UiSession,
+  page : UiLayout,
+  styled~ : Bool = true,
+) -> Result[Unit, String] {
+  if page.check_navigation() is Err(error) {
+    return Err(error)
+  }
+  if page.labels is Some(labels) &&
+    (
+      labels.done.trim() == "" ||
+      labels.cancel.trim() == "" ||
+      labels.retry.trim() == ""
+    ) {
+    return Err("expected nonempty page labels")
+  }
+  if page.row_source == Some("") {
+    return Err("invalid page row source")
+  }
+  if page.selected_row is Some(id) &&
+    (id.trim() == "" || page.row_source is None) {
+    return Err("selected row requires an ID and a page row source")
+  }
+  if page.presentation is Some(p) {
+    guard p.id != "" &&
+      page.screen.sheets.iter().any(s => s.id == p.id) &&
+      p.on_dismiss is Object(payload) &&
+      payload.length() == 1 &&
+      payload.contains("event") else {
+      return Err("invalid presented sheet or dismissal event")
+    }
+  }
+  for id, key in page.sheet_rows {
+    guard key != "" && page.screen.sheets.iter().any(s => s.id == id) else {
+      return Err("invalid row source for sheet " + id)
+    }
+  }
+  self.install_screen(page.screen, Some(page), styled~)
+}
+
+///|
+fn UiSession::resolve_layout(
+  self : UiSession,
+  input : Json,
+) -> Result[Json, String] {
+  guard self.layout is Some(page) else {
+    return Err("present a screen slice first")
+  }
+  let split = self.is_split()
+  guard (self.sheet is None || split) && self.pending is None else {
+    return Err("root hidden by modal")
+  }
+  guard input
+    is {
+      "width": Number(width, ..),
+      "font_scale"? : scale,
+      "reduce_motion"? : reduce,
+      "elapsed_ms"? : elapsed,
+      "since_previous_ms"? : previous,
+      ..
+    } &&
+    width > 0.0 &&
+    !width.is_inf() else {
+    return Err("expected positive width")
+  }
+  let factor = match scale {
+    None => 1.0
+    Some(Number(v, ..)) if v > 0.0 && !v.is_inf() => v.max(1.0)
+    _ => return Err("expected positive font_scale")
+  }
+  let reduced = match reduce {
+    None => false
+    Some(True) => true
+    Some(False) => false
+    _ => return Err("expected boolean reduce_motion")
+  }
+  let elapsed = match elapsed {
+    None => None
+    Some(Number(ms, ..)) if ms >= 0.0 && ms.is_finite() => Some(ms)
+    _ => return Err("expected nonnegative elapsed_ms")
+  }
+  let since_previous_ms = match previous {
+    None => None
+    Some(Number(ms, ..)) if elapsed is Some(_) && ms >= 0.0 && ms.is_finite() =>
+      Some(ms)
+    _ => return Err("expected elapsed_ms and nonnegative since_previous_ms")
+  }
+  let metrics = page.measure_content(width, factor, reduced, split)
+  let out = self.state()
+  if page.navigation is Some(nav) {
+    out["navigation"] = Json({ ..nav, rail_width: metrics.rail_width, })
+  }
+  if split {
+    out["pane_width"] = Json(metrics.pane_width)
+  }
+  out["content_leading"] = Json(metrics.content_leading)
+  out["content_width"] = Json(metrics.content_width)
+  out["gap"] = Json(metrics.gap)
+  let result : Array[Json] = []
+  for group in metrics.groups {
+    let item = Json(group)
+    if elapsed is Some(ms) && item is Object(fields) {
+      fields["frame"] = Json(group.motion.sample(ms, since_previous_ms?))
+    }
+    result.push(item)
+  }
+  out["groups"] = Json::array(result)
+  Ok(Json::object(out))
+}

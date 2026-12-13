@@ -26,7 +26,9 @@ Every MoonBit application exposes a single shared `foreign_library` entrypoint (
 
 ## 2. Wire Protocol (`StepResult` v2)
 
-Serialized by `StepResult::to_json_value` ([app.mbt](../core/app.mbt)):
+The [host serializer](../core/wire.mbt) and `StepResult::to_json_value`
+share the same wire format. The [equivalence tests](../core/wire_test.mbt)
+cover cold starts, effects, row requests and slice removal.
 
 ```json
 {
@@ -49,6 +51,7 @@ Serialized by `StepResult::to_json_value` ([app.mbt](../core/app.mbt)):
 ```
 
 ### Wire Guarantees
+- The first successful snapshot, environment update or event dispatch publishes all surviving slices at revision 1. It drains startup effects once and starts only the final subscriptions. Treat effect IDs as opaque.
 - **`changed` & `view_model` omission**: When `changed == false`, `"view_model"` is omitted from the wire JSON to avoid redundant serialization and decoding; hosts preserve their last `viewModel`.
 - **`slices` delta contract**: Only keys added, modified, or removed in the current step appear in `"slices"`. Removed slice keys are emitted with value `null`.
 - **`cancelled_effects`**: Contains correlation IDs of in-flight effects cancelled explicitly (`effect_cancel`, `effect_cancel_key`) or replaced by a newer keyed effect (`Effect::with_key` / `effect_debounce`). Effects scheduled and cancelled inside the same step/batch are pruned before leaving MoonBit.
@@ -87,4 +90,4 @@ Serialized by `StepResult::to_json_value` ([app.mbt](../core/app.mbt)):
 
 - Apple hosts gate `DebugServer` socket binding behind `#if DEBUG || DENGUI_ENABLE_DEBUG_SERVER` (`DENGUI_RELEASE=1` strips socket server code completely at compile time).
 - Android hosts gate `DebugServer` behind `BuildConfig.DEBUG` and bind strictly to `127.0.0.1`.
-- Release CI verifies symbol stripping on Apple release builds and runs an AddressSanitizer 10,000-cycle FFI ownership audit (`scripts/verify_ffi_asan.sh`).
+- Release CI checks Apple symbol stripping. The [AddressSanitizer audit](../scripts/verify_ffi_asan.sh) exercises 17,500 single-threaded calls and 6,000 calls across four serialized workers.

@@ -271,6 +271,14 @@ test "codec decodes all enum variants and rejects malformed payloads" {
     Warning,
     Shield,
     Clock,
+    Home,
+    Bookmark,
+    Settings,
+    Heart,
+    Plus,
+    Trash,
+    Calendar,
+    Mail,
   ]
   for icon in icons {
     assert_eq(@ui.UiIcon::from_json_value(icon.to_json_value()), Ok(icon))

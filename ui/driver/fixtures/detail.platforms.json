@@ -1,0 +1,61 @@
+{
+  "taps": ["message-3"],
+  "expect": {"screen": "inbox", "hidden": ["message-900000"]},
+  "cases": [
+    {
+      "name": "phone",
+      "target": "ios",
+      "expect": {"sheet": "detail-3", "split": false, "hidden": ["message-1","message-3"], "enabled": ["save"]}
+    },
+    {
+      "name": "android",
+      "target": "android",
+      "expect": {"sheet": "detail-3", "split": false, "hidden": ["message-1","message-3"], "enabled": ["save"]}
+    },
+    {
+      "name": "web",
+      "target": "web",
+      "width": 390,
+      "height": 812,
+      "expect": {"sheet": "detail-3", "split": false, "hidden": ["message-1","message-3"], "enabled": ["save"]}
+    },
+    {
+      "name": "mac",
+      "target": "macos",
+      "width": 700,
+      "height": 710,
+      "expect": {"sheet": "detail-3", "split": false, "hidden": ["message-1","message-3"], "enabled": ["save"]}
+    },
+    {
+      "name": "mac-save",
+      "target": "macos",
+      "width": 700,
+      "height": 710,
+      "dark": true,
+      "taps": ["save"],
+      "expect": {"sheet": null, "split": false, "visible": ["message-1"], "hidden": ["save"]}
+    },
+    {
+      "name": "mac-split",
+      "target": "macos",
+      "width": 804,
+      "height": 710,
+      "taps": ["message-1"],
+      "expect": {"sheet": "detail-1", "split": true, "left_of": [["message-1","save"]], "visible": ["message-3"], "enabled": ["save"]}
+    },
+    {
+      "name": "iphone-save",
+      "target": "ios",
+      "dark": true,
+      "taps": ["save"],
+      "expect": {"sheet": null, "split": false, "visible": ["message-1"], "hidden": ["save"]}
+    },
+    {
+      "name": "android-save",
+      "target": "android",
+      "dark": true,
+      "taps": ["save"],
+      "expect": {"sheet": null, "split": false, "visible": ["message-1"], "hidden": ["save"]}
+    }
+  ]
+}

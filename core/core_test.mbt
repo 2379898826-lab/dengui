@@ -484,3 +484,29 @@ test "Effect::then_effect, effect_sequence, map, and prefix_key enforce strict s
   }
   assert_eq(follow_key, Some("mod:child"))
 }
+
+///|
+test "compact policy uses safe dimensions and ignores invalid host metrics" {
+  let env = @core.parse_environment(
+    (
+      #|{"viewport_width":660,"viewport_height":380,"safe_area":{"leading":45,"trailing":16,"left":0,"top":-1},"font_scale":-1,"scale":0,"keyboard_bottom_inset":-10}
+    ),
+  )
+  assert_eq(env.safe_width(), 599.0)
+  assert_eq(env.safe_height(), 380.0)
+  assert_true(env.is_compact())
+  assert_eq(env.scale, 1.0)
+  assert_eq(env.font_scale, 1.0)
+  assert_eq(env.keyboard_bottom_inset, 0.0)
+  let wider = { ..env, viewport_width: 661.0, }
+  assert_false(wider.is_compact())
+  let compact = { ..wider, horizontal_size_class: "compact", }
+  assert_true(compact.is_compact())
+  assert_false(@core.Environment::default().is_compact())
+  let legacy = @core.parse_environment(
+    (
+      #|{"viewport_width":-1,"screen":{"width":700},"safe_area":{"left":21,"right":4}}
+    ),
+  )
+  assert_eq(legacy.safe_width(), 675.0)
+}

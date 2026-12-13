@@ -208,11 +208,13 @@ pub fn emit_swift_store(schema : AppSchema) -> String {
   for f in schema.view_model {
     let prop = to_camel_case(f.name)
     let def_expr = swift_default_expr(schema, f.ty)
-    out = out + "    self.\{prop} = core.slice(\"\{f.name}\", initial: \{def_expr})\n"
+    out = out +
+      "    self.\{prop} = core.slice(\"\{f.name}\", initial: \{def_expr})\n"
   }
   out = out + "    if startImmediately {\n      core.start()\n    }\n  }\n"
   if schema.events.length() > 0 {
-    out = out + "\n  func dispatch(_ event: \{schema.name}Event) {\n    core.dispatch(event)\n  }\n"
+    out = out +
+      "\n  func dispatch(_ event: \{schema.name}Event) {\n    core.dispatch(event)\n  }\n"
   }
   out = out + "}\n"
   out

@@ -1,0 +1,18 @@
+[
+  {"cmd": "contrast", "expect": {"passed": true, "problems": []}},
+  {"cmd": "viewport", "width": 944, "height": 740, "rev": "current"},
+  {"cmd": "layout",
+    "expect": {"groups": [{"columns": 2, "motion": {"ms": 420}}]}},
+  {"cmd": "content", "offset": 0, "limit": 1,
+    "expect": {"total": 3, "items": [{"item": {"kind": "graphic", "id": "visits", "summary": {"text": "654 visits over 14 days"}, "values": [22, 32, 26, 37, 31, 47, 43, 51, 45, 50, 63, 59, 70, 78]}}]}},
+  {"cmd": "activate", "id": "period", "rev": "current"},
+  {"cmd": "content", "offset": 0, "limit": 1,
+    "expect": {"total": 3, "items": [{"item": {"kind": "graphic", "id": "visits", "summary": {"text": "438 visits over 14 days"}, "values": [34, 27, 45, 39, 42, 36, 28, 33, 27, 18, 20, 29, 24, 36]}}]}},
+  {"cmd": "content", "offset": 2, "limit": 1,
+    "expect": {"total": 3, "items": [{"item": {"kind": "graphic", "id": "change", "values": [-7, 18, -6, 3, -6, -8, 5, -6, -9, 2, 9, -5, 12]}}]}},
+  {"cmd": "viewport", "width": 390, "height": 812, "reduce_motion": true, "rev": "current"},
+  {"cmd": "layout",
+    "expect": {"groups": [{"columns": 1, "motion": {"ms": 0}}]}},
+  {"cmd": "content", "offset": 0, "limit": 1,
+    "expect": {"total": 3, "items": [{"item": {"kind": "graphic", "id": "visits", "summary": {"text": "438 visits over 14 days"}, "values": [34, 27, 45, 39, 42, 36, 28, 33, 27, 18, 20, 29, 24, 36]}}]}}
+]

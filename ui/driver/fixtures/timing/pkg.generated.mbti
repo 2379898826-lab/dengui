@@ -1,0 +1,31 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "dengui/ui/driver/fixtures/timing"
+
+import {
+  "dengui/core",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn runtime() -> @core.Core[Countdown, Event]
+
+// Errors
+
+// Types and methods
+#derive(Eq)
+pub struct Countdown {
+  seconds : Int32
+  round : Int32
+}
+
+#derive(@json.FromJson, @json.ToJson)
+pub(all) enum Event {
+  Start
+  Tick
+  Finish
+  Cancel
+}
+
+// Type aliases
+
+// Traits

@@ -1,8 +1,17 @@
-# Dengui v2 Architecture
+# Dengui architecture and the v2 wire format
 
-Dengui v2 separates **application logic** (written once in pure MoonBit) from **native UI presentation** (written directly in SwiftUI, Jetpack Compose, or Web DOM).
+Applications can define [one semantic UI](./semantic-ui.md) in MoonBit.
+The core owns `Model`, `update`, effects, subscriptions, the window
+environment and incremental slices. `@ui.app` publishes the current page
+as a slice. Optional indexed providers serve individual ranges of rows.
+The page can choose a native sheet or two visible panes using
+[the safe window size and font scale](./semantic-ui.md#open-details-from-any-row).
 
-Instead of reconciling a cross-platform widget tree into host mirrors, the MoonBit core owns `Model`, `update`, outbound `Effect`s, declarative `Sub`s (subscriptions), `Environment`, `view_model`, and `view_slices`. Platform shells bind idiomatic native views directly to the resulting `ViewModel` and execute host side effects & streams.
+SwiftUI, Compose and DOM hosts render the page, maintain native input,
+scrolling, accessibility and focus, and execute the effects. Developers
+can also bind custom views to the same runtime. The
+[headless driver](../ui/driver/README.mbt.md) runs the reducer and semantic
+commands without starting host services.
 
 ```text
 App Core (pure MoonBit: core/ + app packages)
@@ -18,22 +27,30 @@ App Core (pure MoonBit: core/ + app packages)
           │    @MainActor DengCore<VM> + EffectRuntime + SubscriptionRuntime
           │    SQLiteStore + DebugServer + DenguiCore.xcframework
           │
+          ├─ Android (Compose, hosts/android/)
+          │    DengCore + StateFlow + EffectRuntime + SubscriptionRuntime
+          │    JNI + SQLiteDatabase + dengui-android.aar
+          │
           └─ Web (hosts/web/)
                deng-core.js (localStorage, fetch, WebSocket, network, timers)
 ```
 
-## Core / Shell Boundary
+## From the first window to a host update
 
-- **MoonBit Core owns:**
-  - Application `Model`, pure transitions (`UpdateResult[Model, Event]`), and sub-feature composition (`Effect::map`, `Sub::map`, `UpdateResult::map`)
-  - Typed `Environment` normalization (`viewport_width`, `color_scheme`, `safe_area_*`, `keyboard_*`, `lifecycle`, `is_compact()`)
-  - Derived `ViewModel` JSON projection, named `view_slices` (`changed_slices`), and monotonic `rev` / `changed` tracking
-  - Correlated outbound `Effect` IDs (`pending_effects` settle tracking) and declarative `Sub` reconciliation (`sub_ops`: `start` / `stop`)
-  - Target-independent agent debugging, structural diffs, and deterministic trace replay
-- **Platform Shells own:**
-  - Native controls, navigation (`NavigationStack`, sheets, `fullScreenCover`), Liquid Glass / Material 3, accessibility, IME, dark mode, animations
-  - Async execution of one-shot effects (`storage.*`, `db.exec/query`, `http.request`, `ws.send`, `timer.after`, `clipboard.write`, `haptic.impact`) and streaming subscriptions (`ws`, `interval`, `network`)
-  - Delivering `deng_resolve(id, result_json)` back into the core (stale or stopped IDs are safely ignored)
+1. Register one application core. The first snapshot, environment update
+   or successful dispatch emits startup effects and every surviving slice.
+   A host that knows the viewport can send `deng_set_env` first to render
+   the page at its measured size. An explicit snapshot first mounts the
+   default environment.
+2. The reducer computes a model and effects. A batch decodes all events
+   before applying any of them. The core reconciles subscriptions and
+   evaluates [selectors](../core/README.mbt.md) against the final state.
+3. The host applies the slice delta, handles cancellation and starts the
+   requested platform work. A result arrives through `deng_resolve` with
+   its request ID. The core ignores results for stopped or replaced work.
+4. [Semantic UI commands](./agent-native-v2.md#headless-checks) carry
+   a separate UI revision. A dialog can change available actions while the
+   core revision stays the same.
 
 ## Minimal 6-Symbol ABI
 
@@ -69,11 +86,25 @@ Every function uses only `Unit`, `Int32`, and `String` across Native C-ABI (`hos
     { "op": "start", "id": 3, "key": "ws:main", "kind": "ws", "payload": { "url": "wss://..." } }
   ],
   "active_subscriptions": 1,
-  "changed_slices": ["session"]
+  "changed_slices": ["session"],
+  "slices": { "session": { "connected": true } },
+  "cancelled_effects": []
 }
 ```
 
 ## Standard Effects & Subscriptions
+
+The [compatibility contract](./api-freeze-v0.8.md) lists the wire names.
+Platform support varies. For example, the native hosts include SQLite
+and the default Web host uses localStorage for string records. Use
+[typed storage](../core/README.mbt.md#store-part-of-a-model) for small
+drafts and preferences. A custom host can register additional handlers.
+
+Use `Effect::with_key` to replace an earlier request, `with_timeout` for
+a coupled deadline and `then_effect` or `effect_sequence` when operations
+must execute in order. Subscription identity uses the key, kind and
+immutable JSON payload. Reordering object fields keeps a subscription
+alive. The last declaration for a repeated key supplies its callback.
 
 - **One-shot Effects (`core/effect.mbt`)**:
   - `effect_storage_get` / `effect_storage_set` / `effect_storage_remove` (`storage.*`)

@@ -1,0 +1,33 @@
+{
+  "expect": {"enabled": ["message", "login"], "min_size": {"login": [72,44]}},
+  "cases": [
+    {
+      "name": "mac-zh", "target": "macos", "width": 920, "height": 520,
+      "locale": "zh-Hans-CN", "dark": true,
+      "expect": {"screen": "zh-Hans", "left_of": [["message", "login"]]}
+    },
+    {
+      "name": "mac-ar", "target": "macos", "width": 920, "height": 520,
+      "locale": "ar-EG", "rtl": true,
+      "expect": {"screen": "ar", "left_of": [["login", "message"]]}
+    },
+    {
+      "name": "iphone-zh", "target": "ios", "locale": "zh-Hans-CN", "dark": true,
+      "expect": {"screen": "zh-Hans", "above": [["message", "login"]]}
+    },
+    {
+      "name": "iphone-ar", "target": "ios", "locale": "ar-EG", "rtl": true,
+      "taps": ["message"],
+      "expect": {"screen": "ar", "above": [["message", "login"]]}
+    },
+    {
+      "name": "android-zh", "target": "android", "locale": "zh-Hans-CN", "dark": true,
+      "expect": {"screen": "zh-Hans", "above": [["message", "login"]]}
+    },
+    {
+      "name": "android-ar", "target": "android", "locale": "ar-EG", "rtl": true,
+      "taps": ["message"],
+      "expect": {"screen": "ar", "above": [["message", "login"]]}
+    }
+  ]
+}

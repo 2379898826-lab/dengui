@@ -1,12 +1,684 @@
-# Semantic UI Layer (`dengui/ui`)
+# Semantic UI in MoonBit
 
-## Why SwiftUI ∩ Compose Semantic AST (Not a Layout Engine)
+Start with [a standalone application](./projects.md) for a fresh project.
+The generated project uses `@ui.app` and a single MoonBit page.
 
-Cross-platform UI engines fail when they build a custom canvas, box-model solver, or widget clone: every OS release diverges, Dynamic Type / TalkBack / VoiceOver break subtly, and Liquid Glass or Material 3 motion has to be re-implemented by hand.
+| Build | References |
+| --- | --- |
+| A responsive page | [Shared appearance](#shared-appearance-native-interaction), [navigation](#adaptive-navigation), [groups and transitions](#adaptive-groups-and-transitions) |
+| A collection | [Indexed sources](#paged-lists-on-a-page), [detail presentation](#open-details-from-any-row), [paged sheets](#paged-sheets) |
+| A form | [Typed events](#typed-events), [controlled inputs](#controlled-text-fields), [draft recovery](../ui/README.mbt.md#save-a-draft-across-restarts) |
+| An automated check | [Commands](#headless-and-web-commands), [motion frames](#inspecting-a-motion-frame), [rendered windows](./projects.md#verify-several-windows) |
 
-`dengui/ui` sits one level higher: MoonBit core emits a declarative semantic tree (`UiScreen` -> `UiSection` -> `UiItem` / `UiSheet`) containing **only concepts native to both SwiftUI Lists/Controls and Jetpack Compose Material 3**. Zero pixel coordinates, margins, or font sizes exist in the AST.
+## Run one screen on four platforms
 
-Hosts render `UiScreen` with real platform primitives (`NavigationStack` + `.insetGrouped` `List` + `.confirmationDialog` on Apple; `Scaffold` + `TopAppBar` + `LazyColumn` + `ModalBottomSheet` + `AlertDialog` on Android) through `DengSemanticScreenView` / `DengSemanticScreen`.
+The [Reading Journal](../demos/reading/reading.mbt) emits a `journal` slice from a pure MoonBit reducer.
+Try logging pages, changing the goal, opening history and cancelling a reset.
+Entries live in an immutable MoonBit vector. The sample uses `@reading.runtime()` to support random access to every history entry. The standalone `@reading.spec()` keeps a 20-row preview for hosts without a row provider.
+Web, macOS, iOS and Android consume the same MoonBit page. The first two cards share a grid and up to three recent entries appear below it at full width. The app defines this composition once in [layout](../demos/reading/reading.mbt). Native hosts own control behavior, text measurement, safe areas and modal presentation.
+
+The [window checks](../demos/reading/windows.json) run the same log and
+toggle actions in each host. With the [CLI and test devices](./projects.md#verify-several-windows)
+available, run these commands at the SDK root.
+
+```sh
+"$DENGUI" inspect --project demos/reading --width 390 --font-scale 1.5 --reduce-motion
+"$DENGUI" verify --project demos/reading --matrix demos/reading/windows.json
+```
+
+![One entry and the same controls in Chrome, iOS, Android, macOS and iPadOS](./assets/reading-layout.png)
+
+Run these commands from the repository root with the relevant platform SDK installed.
+
+| Host | Command | Output |
+| --- | --- | --- |
+| Web | `moon run hosts/web/build-reading.mbtx` | Open `dist/web/reading.html` offline or serve `dist/web/reading/` |
+| macOS 14+ with Xcode | `moon run hosts/macos/build-reading.mbtx` | `open "dist/mac/Reading Journal.app"` |
+| iOS 17+ simulator on Apple Silicon | `moon run hosts/ios/build-reading.mbtx` | `dist/ios-reading/reading.app` |
+| Android | `./hosts/android/build.sh --entry demos/reading/app --abi arm64-v8a build` | `dist/android/reading.apk` for the selected ABI |
+
+iOS and macOS share the [SwiftUI entry point](../hosts/apple/Examples/ReadingApp.swift) and observe a typed `SliceBox`. The [Compose host](../hosts/android/app/src/semantic/java/ai/dengui/compose/MainActivity.kt) collects a typed `StateFlow`. Both reset to their initial value on slice removal.
+The [DOM host](../hosts/web/deng-semantic.js) subscribes with `mountSemantic(root, core, key, options)`. It reuses unchanged rows, restores keyboard focus and uses native dialogs, a switch and a select. It accepts `resolveText(key, args)`, `avatar` and `onError` hooks. Call `destroy()` to unsubscribe. The extra JS module wraps `UiSession` independently of the app's six exported bridge functions.
+
+### Language and text direction
+
+All hosts forward the language tag to `env.locale`. SwiftUI keeps the
+script and region, Compose reads the first configured locale and Web uses
+the document language with a browser fallback. A shared view can resolve
+[typed catalog messages](./i18n.md#typed-messages-in-one-shared-view)
+and emit `Literal` values. Existing apps can continue resolving `Key`
+values with the native resolver. Keep section and action IDs stable
+when the text changes. The host applies the writing direction. Order
+cards from leading to trailing and use logical safe insets on both sides.
+
+### Apple window and environment
+
+Apply [`.dengHost(core)`](../hosts/apple/DengCore.swift) once to the SwiftUI root. It starts the runtime and supplies the content size in points, display and font scales, color scheme, reduced motion preference, language and scene phase to MoonBit. These values update when the window or preferences change. A change to journal data alone does not trigger another environment update.
+
+When embedding `DenguiView`, keep a single `DenguiApplication` for the
+process. The [standalone app](../hosts/apple/App/DenguiApp.swift) calls
+`app.start()` during initialization to populate the slice before window
+creation. Startup is idempotent. Leave it to the first mount when
+effects should start only once the view appears. Window dimensions and
+accessibility preferences arrive when the root attaches.
+
+The Mac build creates an ad hoc signed app for the local architecture. Resize its window to see the same cards switch columns. Open History and press Escape to return to the journal. The app keeps progress in memory until it quits.
+
+![Reading Journal in a macOS window at the two-column breakpoint in dark mode](./assets/reading-macos.png)
+
+### Updating controls and releasing subscriptions
+
+In SwiftUI cards and native list sections, [the renderer](../hosts/apple/DengSemanticUI.swift) can reuse a picker, toggle, button, banner, plain row or action row when its item, resolved labels, palette and action channel are unchanged. It compares translated text along with each key's arguments, including option labels, badges and the default retry label. Actions are part of item equality. A button with the same label and a new payload updates. Events go through the current screen's confirmation handler. Host avatars, animated values and independently paged cells keep their own render paths.
+
+For custom window tests, compile the SwiftUI renderer with `-D DENGUI_SEMANTIC_PROBE`. On the main actor, `DengSemanticProbe.rowBodies` counts row evaluations by identity, `transitions` reports the latest structural transaction by first row ID, and `pageReads` counts requests reaching the provider. The counters are process-wide. Clear them between cases. The optional macOS `DengControlFrame.Marker` views expose control frames to in-process tests. Omit this flag for production or timing runs.
+
+On Android, keep a reference to the result of `core.sliceFlow(key)` or collect it while the screen is visible. The [core](../hosts/android/dengui-android/src/main/java/ai/dengui/android/DengCore.kt) weakly tracks these raw flows. Released entries are pruned on later requests and slice updates. A new subscription starts from the current snapshot, including a change or removal being delivered synchronously. Calling `close()` clears the registry. The [flow tests](../hosts/android/dengui-android/src/test/java/ai/dengui/android/DengCoreSliceFlowTest.kt) cover transient keys, retained collectors and registration during delivery.
+
+The [Compose renderer](../hosts/android/dengui-android/src/main/java/ai/dengui/android/DengSemanticUI.kt) compares action payloads by JSON value. Object key order can change. Array order, field presence, value type, confirmation and sheet actions still matter. Supply read-only snapshots, including the nested `JSONObject` of each event. To change a payload, publish a new snapshot. A reused control calls the current action handler. A change of text resolver still updates labels.
+
+### Measuring an Android window
+
+Any Activity using the Android library can collect [DengFrameTrace](../hosts/android/dengui-android/src/main/java/ai/dengui/android/DengFrameTrace.kt). Start on the main thread once the window is attached. Close on the main thread at the end of the measurement or on teardown. Closing twice is safe.
+
+```kotlin
+val trace = DengFrameTrace.start(window, capacity = 1024)
+// Let the UI run. In a later main-thread callback, stop collection.
+trace.close()
+val measurements = trace.report()
+```
+
+The listener stores 12 longs per frame. Capacity ranges from 1 to 65,536 frames and defaults to 1,024. Only `report()` builds JSON and it may run on a worker after closing. Check `dropped` for missed Android notifications and `overflow` for frames beyond capacity. The trace stays local. No listener is installed until the app calls `start`.
+
+Align app events with `(System.nanoTime() - trace.originNanos) / 1e6`. Each `frames` row contains intended vsync relative to the origin, total duration, layout, drawing and deadline in milliseconds. Each `phases` array shares the frame index. Android versions before API 31 use `-1` for the deadline and JSON null for GPU time. Divide process-wide `processCpuMs` by monotonic `elapsedMs` for average CPU cores used. See [the window comparison](./gui-bench.md#android-window-phases) for interpretation.
+
+## Paged lists on a page
+
+Declare `@ui.ui_page(..., rows="orders")` and register the same slice
+key with `@ui.app(..., slices={ "orders": @rows.source(...) })`. The
+[complete client](../demos/gui_bench/catalog/catalog.mbt) uses
+`@ui.ui_row` for read-only content and `@ui.ui_action_row` for selectable
+records. The screen stores the key and optional selected ID. The source describes its
+count and generation separately. Keep the selected source key immutable
+and include everything its row labels, states and actions depend on.
+
+| iOS | Android | Web | macOS |
+| --- | --- | --- | --- |
+| ![Orders on iPhone](./assets/catalog-ios.png) | ![Orders in Compose](./assets/catalog-android.png) | ![Orders in Chrome](./assets/catalog-web.png) | ![Orders on macOS](./assets/catalog-macos.png) |
+
+The title, grid and list share one scrolling surface. SwiftUI uses a
+lazy stack, Compose uses a single LazyColumn and the browser measures
+wrapped rows relative to the scrolling header. Embedded Web apps can set
+`--du-viewport-height` on the parent instead of using the default `100dvh`.
+Changing the header height preserves the visible row after the header
+scrolls away. Changing the order invalidates action references.
+
+A page can have both `rows` and `sheet_rows`. During a modal interaction
+the agent can only query the foreground sheet's source. No sheet source
+means no active rows. A pending confirmation hides both. Dismissal
+restores the page source without destroying its scroll container.
+With two visible panes the agent can also address the page source by
+its explicit `key`, even if the detail contains no list.
+
+Styled sheets use the same colors, card shape, row spacing and button
+layout as an inline detail. The native navigation bar and swipe dismissal
+on iOS, attached Mac sheet, Android bottom sheet and browser dialog keep
+their platform behavior. The [window checks](./projects.md#verify-several-windows)
+verify the active sheet ID, split state and available controls.
+
+## Open details from any row
+
+The [single-file inbox](../ui/driver/fixtures/detail.mbt) binds a million
+actions. Its model stores a selection. Each action dispatches `Open(i)`.
+The view builds one detail and lets [`present_detail`](../ui/layout.mbt)
+place it beside the page or in a native sheet.
+
+```moonbit
+let page = @ui.ui_page("inbox", Literal("Inbox"), groups,
+  rows="messages", selected_row?=m.selected.map(i => "message-\{i}"))
+guard m.selected is Some(i) else { return page }
+page.present_detail(
+  { id: "detail-\{i}", title: Literal("Message \{i + 1}"), sections: actions },
+  env~,
+  on_dismiss=Close(i),
+  rows="lines",
+)
+```
+
+Pass the `Environment` from `view`. MoonBit decides whether two equal
+panes fit in the safe width. At normal text size each pane needs the
+minimum column width plus its own leading and trailing insets. With the
+default style, the breakpoint is `2 × (360 + 2 × 16) + 20 = 804`.
+Larger text multiplies the content minimum by the font scale. Set
+`min_column` to override it for this detail. If a pane would need more
+than `max_width` or the window size is unknown, the detail uses a sheet.
+For a permanently modal task use `page.present_sheet` without `env`.
+
+| iPad mini | Android |
+| --- | --- |
+| ![iPad landscape with the second message selected](./assets/detail-ipad.png) | ![Android in landscape with the same selection](./assets/detail-android.png) |
+| macOS | Web |
+| ![Mac at 804 points](./assets/detail-macos.png) | ![Chrome at 804 CSS pixels](./assets/detail-web.png) |
+
+The [same iPad in portrait](./assets/detail-compact.png) shows the native
+modal. The two panes have independent scroll containers. Reflow keeps
+the selected record and sends no dismissal event. Use unique control IDs
+across both panes. Set `selected_row` to a stable page row ID to update
+the visible and accessible selection without changing the row generation.
+No host searches the data set for a selected item outside its window.
+
+Give each presentation a stable ID tied to its record. A platform dismissal
+or an agent's `dismiss` sends `Close(i)`. A save button with
+`@ui.ui_event(Save(i), dismiss_sheet=true)` sends only `Save(i)`. Handle both
+events by clearing the selection if the record is still current. Use the
+record ID instead of its index for reorderable data. The optional `rows`
+names a second source keyed by that selection. Ordinary section buttons can
+still use `ui_open_sheet` for static sheets.
+
+The [driver script](../ui/driver/fixtures/detail.steps.json) opens the last
+row, checks its child rows, crosses the 804-unit breakpoint, changes selection
+from the page, returns to a sheet and checks dismissal and save separately.
+
+```sh
+SOURCE=ui/driver/fixtures/detail.mbt
+"$DENGUI" inspect --source "$SOURCE" --script ui/driver/fixtures/detail.steps.json
+"$DENGUI" capture web --source "$SOURCE" --width 804 --height 710 --taps '["message-3","message-1"]'
+"$DENGUI" build android --source "$SOURCE"
+"$ANDROID_HOME/platform-tools/adb" -s "$ANDROID_SERIAL" install -r \
+  dist/org.dengui.preview.pdetail/android/org.dengui.preview.pdetail.apk
+moon run hosts/android/test-reading.mbtx detail
+moon run hosts/android/test-reading.mbtx split
+```
+
+The Android [rotation test](../hosts/android/test-reading.mbtx) needs a
+disposable emulator with auto-rotate enabled and a safe landscape width
+of at least 804 dp. The recorded phone used 1080 × 2400 at 420 dpi.
+For iOS, build the same source with `build ios` and install
+`dist/org.dengui.preview.pdetail/ios/org.dengui.preview.pdetail.app`.
+In [catalog-tests.yml](../hosts/ios/catalog-tests.yml) run
+[`Detail`](../hosts/ios/DetailUITests.swift) on an iPhone and
+[`Split`](../hosts/ios/SplitUITests.swift) on a full-screen iPad mini
+with default text size.
+
+## Paged sheets
+
+Open History in an empty journal and select **Try 3,000 sample entries**. Tap an entry to bookmark it. Tapping it again clears the mark. Undo removes the latest entry and clears the bookmark if it belonged to that entry. On Web append `#sample-history/2999` to the offline URL for the example below.
+
+![The same bookmarked entry in a Web dialog, iPhone sheet and Android bottom sheet](./assets/reading-history.png)
+
+The [page](../demos/reading/reading.mbt) declares the mapping once. In this example `history` is the sheet ID and `entries` is a named [row source](../core/rows.mbt). The runtime uses the source starting with the first entry. The sheet contains its controls, a status label and the source key. A closed sheet costs no history row reads. The root shows the three latest entries. The standalone `@reading.spec()` preview still works without a row provider and includes up to 20 read-only entries inline. Import `dengui/ui/rows` as `@rows` in the application package.
+
+SwiftUI ties each page subscription to the presenting screen's active sheet, source key and provider identity. Dismissal or replacement drops the cached pages and disconnects the descriptor even if a native list retains its cells. A retained cell cannot load or activate a row after closure. The [lifecycle tests](../hosts/apple/Tests/DenguiAppleTests/SemanticLifecycleTests.swift) use an inventory provider to check these guarantees across concurrent presentations.
+
+```mbt
+let page = @ui.ui_page("journal", Literal("Reading journal"), groups,
+  sheets=[history], sheet_rows={ "history": "entries" })
+let runtime = @core.Core::with_slices(spec, {
+  "entries": @rows.source(
+    fn(model, _) { (model.history, model.bookmark) },
+    count=fn(key) { key.0.length() },
+    item=fn(key, i) { bookmark_row(key.0, key.1, i) },
+  ),
+})
+```
+
+[`@rows.source`](../ui/rows/rows.mbt) accepts named `Row` and `ActionRow` items. Give each record a stable ID. Include all display and action dependencies in the immutable selection key. An action must dispatch an event and may require confirmation. Use a [selection event](#open-details-from-any-row) to open details. Direct sheet commands belong in ordinary sections. An invalid item rejects its page when first read. The library does not enumerate the entire source to check for duplicate IDs.
+
+The source replaces the business event in every paged action with a reference containing the key, generation, zero-based index and ID. The core checks that reference against the current projection at dispatch, including the enabled state. Each action must be dispatched individually. A reference can remain valid while the data is unchanged. It is scoped to the runtime and does not serve as a one-use authorization. Use the session revision for one-use UI commands. Read commands leave both revisions unchanged.
+
+Pass `rowProvider: core` to the [SwiftUI view](../hosts/apple/Examples/ReadingApp.swift) or `rowProvider = core` to the [Compose screen](../hosts/android/app/src/semantic/java/ai/dengui/compose/MainActivity.kt). SwiftUI List and Compose LazyColumn perform native text measurement and scrolling. Each native binding holds at most four 16-item pages per active list, checks the generation and verifies the page shape before caching it. A new generation replaces cached pages. Native reads send a fixed, read-only `slice_page` request over the existing in-process ABI without starting a debug server. The Web host uses the optional `deng_rows` export and [measured rows](#wrapping-content).
+
+### Confirming a paged action
+
+Declare the dialog on the MoonBit action. The [inventory projection](../ui/rows/confirmation_test.mbt) uses the same `ActionRow` on SwiftUI, Compose, Web and in a headless session. A destructive tone requires a destructive dialog. Both the title and accept label must contain text or a nonblank translation key.
+
+```mbt
+let action = @ui.ui_event(RemovePart(part.id), confirm={
+  title: Literal("Remove " + part.name + "?"),
+  body: None,
+  confirm_label: Literal("Remove"),
+  cancel_label: Some(Literal("Keep")),
+  destructive: true,
+})
+```
+
+Opening the dialog leaves application state unchanged. Accepting reads one row again, bypassing the page cache, and compares its address, enabled state and confirmation before dispatch. Cancelling requires no row read. A new generation invalidates the old target even if the item in that slot has the same ID. The [shared fixture](../ui/rows/__snapshot__/inventory.json) exercises disabled rows, cancellation and acceptance independently of Reader data.
+
+On Web, a screen and its list receive a single snapshot per step.
+The renderer rereads the measured window on a generation change. It
+can retain an unchanged, ordinary control at the same index only after
+validating its new row address. Confirmation buttons and custom content
+are rebuilt. Linked builds transfer detached rows directly. Existing
+bundles keep the JSON interface. See the [browser results](./gui-bench.md#web-orders).
+
+For a headless host, route both activation and acceptance through `@rows.command`. If a confirmation read fails, the session preserves the dialog and revision. Use `cancel` and query the updated list before trying a new action. The mounted Web host dispatches successful replies itself. Keep application authorization and domain invariants in application code. A raw core dispatch does not present dialogs.
+
+SwiftUI uses a native alert when an explicit cancel label is supplied. This preserves actions such as **Keep** on systems where a confirmation popover omits the cancel button. The default presentation remains `confirmationDialog`. Compose uses `AlertDialog` and Web uses a modal `dialog` with initial focus on cancel.
+
+The iOS UI test target and the Web conformance test load the inventory fixture automatically. To run it separately on Android, use the commands below after provisioning the repository's Gradle distribution and setting `ANDROID_HOME` and `ANDROID_SERIAL` for a test emulator.
+
+```sh
+DENGUI_ANDROID_EXAMPLE=inventory _build/gradle-dist/gradle-8.13/bin/gradle -p hosts/android :app:assembleDebug
+"$ANDROID_HOME/platform-tools/adb" -s "$ANDROID_SERIAL" install -r hosts/android/app/build/outputs/apk/debug/app-debug.apk
+moon run hosts/android/test-reading.mbtx inventory
+```
+
+The [Android fixture host](../hosts/android/app/src/inventory/java/ai/dengui/compose/MainActivity.kt) implements `DengRowProvider` without a native library. For a custom provider, keep `sliceFlow(key)` current with a count and generation and return the requested page from `readRows`. Change the generation whenever content, order, actions or availability change. The standard `DengCore` implements this interface.
+
+### Checking first-page work
+
+On 2026-12-13 the iPhone 17 simulator and Android API 36 emulator each requested one 16-row page when opening the sample. The Web test requested 12 rows in each of five 900 px tall viewports from 320 to 1024 px wide. These counts cover history reads after the initial step. They exclude the three inline recent entries and the cost of generating the sample vector. Native devices and text sizes can change prefetch behavior.
+
+- In a graphical macOS session, run `moon run hosts/macos/build-reading.mbtx test`. The [window test](../hosts/macos/ReadingWindowTests.swift) launches a separate test bundle, clicks controls and checks the frames at 340, 390, 771, 772 and 940 points. It verifies the environment, preserves progress across resizes, bookmarks an entry, undoes the last entry and dismisses History with Escape. Captures and logs go to `dist/mac-test/`.
+- With the iOS app built and an iPhone simulator booted, run `moon run hosts/ios/test-reading.mbtx`. Set `DENGUI_SIMULATOR_UDID` to select a device. The probe installs the sample, relaunches it with `--sample-history --trace-rows`, checks that the first page was read and at most four pages were requested during startup, and saves `dist/ios-reading/history.png`.
+- On an Android test emulator with the debug APK installed, set `ANDROID_SERIAL` to its serial and run `moon run hosts/android/test-reading.mbtx`. The [probe](../hosts/android/test-reading.mbtx) checks progress after repeated taps and undo, then restarts the demo for the history test. To capture page sizes enable `adb shell setprop log.tag.DengRows DEBUG` on that test emulator and inspect `adb logcat -s DengRows:D`. The Swift and Kotlin unit suites use the same [MoonBit fixture](../demos/reading/__snapshot__/history.json) to check stale, malformed and reordered replies.
+- After building Web, run `moon run hosts/web/test-reading.mbtx`. The test seeks directly to the oldest row, checks stale generation rejection after undo and verifies that closing the sheet releases its subscription.
+- To measure dispatch and observed view updates with animations enabled, use the dedicated [mobile](./gui-bench.md#mobile-reader) or [macOS](./gui-bench.md#shared-apple-reader) benchmark builds. Each uses this screen and its normal platform renderer.
+
+To exercise native button taps on Apple Silicon, first build the iOS simulator app as above. Set `DENGUI_SIMULATOR_UDID` and run the following commands with XcodeGen installed. The generated project lives under `_build` and uses the compiled MoonBit library. The [XCUITests](../hosts/ios/ReadingUITests.swift) check logging, undo and bookmarks. A test-only launch argument sends 40 log events at 100 ms intervals. The test checks the final text and taps the log button again. The standalone build excludes the event generator.
+
+```sh
+mkdir -p _build/reader-ios-ui
+xcodegen generate -s hosts/ios/reading-tests.yml -r _build/reader-ios-ui -p _build/reader-ios-ui
+xcodebuild -project _build/reader-ios-ui/ReadingTests.xcodeproj -scheme Reading \
+  -destination "platform=iOS Simulator,id=$DENGUI_SIMULATOR_UDID" \
+  -derivedDataPath _build/reader-ios-ui/DerivedData -parallel-testing-enabled NO test
+```
+
+## Shared appearance, native interaction
+
+The app defines its sections, controls and visual decisions once. The [Reading Journal](../demos/reading/reading.mbt) attaches a style to the same JSON slice that already carries the controls.
+
+```mbt
+let base = @ui.UiStyle::default()
+let style = {
+  ..base,
+  light: { ..base.light, hero: 0x133d38, highlight: 0xe6f3ba },
+  dark: { ..base.dark, hero: 0x133d38, highlight: 0xe6f3ba },
+  serif: true,
+  rings: true,
+  motion_ms: 220,
+}
+let journal = screen(model).styled(style)
+```
+
+The [shared contract](../ui/style.mbt) uses opaque RGB values and logical units. The renderer picks the light or dark palette locally. The page, cards, title, hero, buttons and metrics use the same hierarchy. Switches, pickers, modal sheets, keyboards, focus and confirmation dialogs still belong to the platform. Apps using `screen.to_json_value()` retain the original platform presentation. `UiStyle::read` decodes style separately, so semantic inspection can ignore appearance.
+
+The layout caps total width at `max_width` (1040 by default). At normal text size, two sections fit when content width after both insets reaches `2 × min_column + gap`. With default values, 771 uses a single column and 772 admits two. Increasing text size raises the threshold. Rotation, split views and browser resizing reflow the same state, without a new reducer event.
+
+From the SDK root, run a [light and dark contrast check](../ui/driver/README.mbt.md#checking-a-shared-theme)
+with `"$DENGUI" inspect --project demos/reading --commands '{"cmd":"contrast"}'`.
+This reads the same appearance that the hosts receive. Replacing the project
+path works for any styled semantic app. The command is read-only.
+
+## Adaptive navigation
+
+Keep the current destination in the reducer. Pass the same environment to
+[`navigation`](../ui/navigation.mbt) and `present_detail`. The screen ID
+can be independent of selection. The [complete example](../ui/driver/fixtures/navigation/navigation.mbt)
+uses three routes and keeps the saved story and profile text in one model.
+
+```mbt
+let nav = @ui.navigation(
+  "routes", Literal("Journal"), [
+    @ui.destination("today", Literal("Today"), Go(Today), icon=Clock),
+    @ui.destination("saved", Literal("Saved"), Go(Saved), icon=Bookmark),
+    @ui.destination("profile", Literal("Profile"), Go(Profile), icon=Person),
+  ], selected=id, env~,
+)
+let page = @ui.ui_page(id, title, groups, navigation=nav)
+```
+
+Use stable section and destination IDs. Supply at least two labeled
+destinations. Exactly one enabled ID must match `selected`. The action
+dispatches a typed event and the next page sets selection. For a confirmed
+transition, use `ui_button` with a confirmed action in the same array.
+Keep destructive operations in the page. A modal sheet or pending confirmation
+blocks the navigation controls. A split view keeps them available.
+
+MoonBit places the rail at a safe width of `1024 × max(1, font_scale)`.
+It reserves `208 × max(1, font_scale)` logical units rounded up, capped at 320.
+Below the threshold, the controls sit along the bottom. Both arrangements
+scroll when necessary. `page.measure(env)` reports `rail_width` and offsets
+the content tracks. At a safe width of 1024 and normal type size the default
+split has room for two 398-unit panes and a 20-unit gap beside the rail.
+Use `viewport` to rebuild a selected detail when checking a different width.
+
+The navigation, detail and grid use the same text scale. On iOS this is
+the current system body font size divided by its size in the default
+Dynamic Type category. At the same safe width and text category, an iPad
+and an iPhone use the same breakpoints regardless of display density.
+For example, a 1133-point window has a leading rail at normal text size
+and a bottom bar at 160%. A destination change and a window resize are
+independent, so the selected destination stays in the model across reflow.
+
+SwiftUI uses native buttons and selected accessibility traits. Compose
+exposes a selectable group of tabs. On Web, the named navigation landmark
+uses `aria-current="page"`. Arrow keys follow the bar or rail direction,
+Home and End move to the first and last enabled destinations, and Enter
+or Space activates the focused button. Reduced motion disables the
+selection transition. The first section remains an ordinary group of
+buttons for renderers that ignore the navigation extension. Use icons
+supported by those renderers when mixing SDK versions.
+
+```sh
+N=ui/driver/fixtures/navigation
+"$DENGUI" inspect --source "$N/navigation.mbt" --script "$N/navigation.steps.json"
+"$DENGUI" verify --source "$N/navigation.mbt" --matrix "$N/windows.json"
+"$DENGUI" verify --source "$N/navigation.mbt" --matrix "$N/platforms.json"
+"$DENGUI" verify --source "$N/navigation.mbt" --matrix "$N/scales.json"
+```
+
+The [text size matrix](../ui/driver/fixtures/navigation/scales.json)
+uses `reduce_motion` on all four platforms. For a single capture, pass
+`--reduce-motion`. The [capture report](./projects.md#text-size-motion-and-safe-areas)
+records the host preference and applied text size. Use `motion_ms=0` on
+the shared style to disable group motion for every user of a page.
+
+The [executable guide](../ui/README.mbt.md#keep-a-draft-across-destinations)
+shows how to store a draft across destinations. The [command script](../ui/driver/fixtures/navigation/navigation.steps.json)
+opens a story, widens the viewport, saves the story, edits both fields and
+reads the values after switching destinations at 150% text size.
+
+For a native keyboard check, build and install the same source with
+`dengui build ios` or `dengui build android`. Run the `Navigation` scheme
+in [catalog-tests.yml](../hosts/ios/catalog-tests.yml) on a test iPhone
+or iPad, or set `ANDROID_SERIAL` to a test emulator and run
+`moon run hosts/android/test-reading.mbtx navigation`. These tests use
+the platform keyboard and check values again after leaving the page.
+
+## Adaptive groups and transitions
+
+Use [`ui_page`](../ui/layout.mbt) when sections need different widths or transitions. Given three `UiSection` values and a style, the following page places the first two cards side by side when space allows. The last card always has its own row.
+
+```mbt
+let page = @ui.ui_page("journal", Literal("Reading journal"), [
+  @ui.grid(
+    [summary, settings],
+    columns=2,
+    min_column=360,
+    motion=@ui.motion(220, [Fade, Rise(6)]),
+  ),
+  @ui.stack(
+    [recent],
+    motion=@ui.motion(180, [Fade, Scale(97)], curve=EaseInOut),
+  ),
+], style~)
+let journal = page.to_json_value()
+```
+
+Emit `journal` as a named slice. Empty groups disappear. The flat `page.screen` retains section order, IDs and sheets for existing consumers. The optional `layout` array describes consecutive ranges by count. It carries no duplicate controls. Each group takes the largest column count that fits, capped by the section count and the requested limit (1–12). The minimum width grows with font scale above 1. Rows with fewer cards keep the same track width.
+
+Effects run together. `Rise(6)` starts six logical units below the resting position and `Scale(97)` starts at 97% size. Choose `Linear`, `EaseOut` (default) or `EaseInOut`. Durations are milliseconds, capped at 1000. The style's `motion_ms=0` overrides every group. A group can also opt out with `motion=@ui.motion(0, [])`.
+
+Each hero title, subtitle and metric value has its own animation. First presentation shows the current text immediately. If the same value changes again before the duration has elapsed, the new text appears at rest. An unrelated value can still animate. SwiftUI uses keyframes, Compose uses an animated graphics layer, and Web uses the Web Animations API. These updates keep one text element per value. The hosts respect Reduce Motion, Android animator duration scale or the browser motion preference. Native controls, sheet transitions and card resizing retain platform behavior.
+
+Use stable item IDs when prepending to a section. In Reader, inserting Entry 4 moves Entries 3 and 2 down one slot. Compose keys the item subtree by its type and ID so both existing rows keep their animation state. Undo brings Entry 1 back with fresh state. Dividers and legacy items without IDs keep positional keys.
+
+Row order has its own clock in each mounted section. An insertion, removal or reorder starts the clock, even if the previous transition was interrupted. If another structural change arrives before the duration elapses, show the new order immediately. The next insertion after a quiet interval can animate again. A change to text with the same row IDs leaves the clock alone. For custom hosts, call `motion.should_reveal(since_previous_ms=interval)` only on an actual change. An empty effect list stays at rest.
+
+The [MoonBit timeline](../ui/__snapshot__/row_motion.json) checks a 180 ms effect at intervals including 179 ms and 180 ms. The SwiftUI transaction, Compose composition and DOM animation tests use the same sequence. Compose scales the interval by the system animation speed setting. Its list adopts the new size immediately and applies a graphics transform only to arriving rows. SwiftUI can also animate removal and placement. Group entry and native sheet transitions remain platform-specific. See [Android window timing](./gui-bench.md#android-row-transitions) and [browser opacity](./gui-bench.md#row-visibility-during-bursts).
+
+### Measure responsive tracks
+
+Use [`page.measure(env)`](../ui/README.mbt.md#measure-a-grid) for section
+columns, logical widths and offsets relative to the leading safe edge.
+The [MoonBit samples](../ui/__snapshot__/grid.json) also run in SwiftUI,
+Compose and Chrome. The narrowest width that fits `n` columns is
+`2 × inset + n × min_column × max(1, font_scale) + (n − 1) × gap`.
+The page's `max_width` still caps the available space.
+
+The standalone browser shell opts into `viewport-fit=cover`. A direct
+child of `body` with `data-du-viewport` applies device insets once around
+its semantic screen. For embedded screens bind `core.startBrowser(container)`
+and let the parent choose its own padding. The browser reports logical
+leading and trailing insets according to the document's text direction.
+
+### Progress
+
+Use [`@ui.progress`](../ui/progress.mbt) anywhere a section accepts an
+item. Provide a stable ID and title. The optional `completed` count
+distinguishes zero from unknown work.
+
+```mbt
+@ui.stack([
+  @ui.ui_section("transfers", [
+    @ui.progress("transfer", Literal("Photo upload"), completed=1, total=4),
+    @ui.progress("scan", Literal("Library scan"), label=Literal("Preparing")),
+  ]),
+], motion=@ui.motion(320, [Fade], curve=EaseInOut))
+```
+
+The first bar starts at 25%. The second shows an indeterminate indicator.
+The total defaults to 100 and has a minimum of 1. The constructor clamps
+counts to the range and rounds the percentage down. Pass `label=Key(...)`
+for localized units or a status. The default unknown label is `…`.
+The [agent view](../ui/driver/README.mbt.md) exposes the original counts
+and labels through `content`. Indicators are read-only.
+
+Within a styled group, changes to a known fraction use its duration and
+curve. The status and accessibility value update immediately. Titles
+and values can stack on narrow screens. Disabling motion keeps the
+current fill or a static track and status for unknown work. SwiftUI
+and Compose expose native progress semantics. The DOM uses
+`role="progressbar"` and omits `aria-valuenow` for unknown counts.
+
+The [single-file test app](../ui/driver/fixtures/progress/progress.mbt)
+drives [XCTest](../hosts/ios/ProgressUITests.swift), Android and browser
+checks. With the CLI from the [project guide](./projects.md), try
+
+```sh
+SOURCE=ui/driver/fixtures/progress/progress.mbt
+"$DENGUI" inspect --source "$SOURCE" --commands '{"cmd":"content"}'
+"$DENGUI" capture web --source "$SOURCE" --width 360 --height 720 --taps '["advance"]'
+"$DENGUI" build android --source "$SOURCE"
+adb -s "$ANDROID_SERIAL" install -r dist/org.dengui.preview.pprogress/android/org.dengui.preview.pprogress.apk
+moon run hosts/android/test-reading.mbtx progress
+```
+
+### Charts and vector drawings
+
+Use [`@ui.chart`](../ui/chart.mbt) for a single series of 1 to 256 signed
+`Int32` values. `Line` uses the minimum and maximum samples. `Area` and
+`Bars` include zero. A fixed `range=(low, high)` must include all samples
+and the baseline for filled charts. The result is `Err` for empty data or
+an invalid range. In an app, handle that case with an empty state.
+
+```mbt
+@ui.chart("net", Literal("Net growth"), Literal("Up by 5 today"),
+  [4, -2, 5], kind=Bars, range=(-8, 8))
+```
+
+For a [custom drawing](../ui/README.mbt.md#draw-a-series-or-a-custom-path),
+give `@ui.graphic` a list of `stroke`, `fill` and `dot` shapes in paint
+order. Each coordinate is an integer in 0–1000 from the top left. The
+plot stretches across the available width. Stroke widths and dot radii
+stay in logical units. Use `@ui.paint(0x126451, dark=0x91e5cd, opacity=90)`
+for a color pair and a percentage. Heights range from 48 to 480, with
+room for the largest marker diameter. A drawing can contain 1 to 512
+shapes and up to 4096 points.
+
+MoonBit computes the geometry once per change. SwiftUI Canvas, Compose
+and browser SVG render it. The title and summary are visible, localizable
+and read together by screen readers. Both are available from `content`,
+along with `shape_count` and the original `values` for charts. The group
+motion setting controls reveals. Reduced motion and rapid updates settle
+immediately. Drawings are read-only. Use a named button beside a plot
+for an action such as changing its time range.
+
+Try this [fixture](../ui/driver/fixtures/graphics/graphics.mbt) with
+[the CLI](./projects.md). The first command runs without a host. The
+second uses the browser, Mac, iOS Simulator and Android emulator.
+
+```sh
+P=ui/driver/fixtures/graphics
+"$DENGUI" inspect --source "$P/graphics.mbt" --script "$P/graphics.steps.json"
+"$DENGUI" verify --source "$P/graphics.mbt" --matrix "$P/windows.json" --out dist/studio
+```
+
+### Inspecting a motion frame
+
+Use [`UiMotion::sample`](../ui/motion.mbt) in a MoonBit test or ask a semantic session for the same prediction. The command is read-only. It samples the group's effect at a hypothetical time after a value change. It does not advance a clock or report whether any particular view is currently animating.
+
+```js
+const input = { cmd: 'layout', width: 390, elapsed_ms: 110 }
+const frame = journal.command(input).groups[0].frame
+const burst = journal.command({ ...input, since_previous_ms: 100 }).groups[0].frame
+```
+
+For Reader's 220 ms EaseOut summary, the first frame has about 0.685 progress and opacity, 1.89 units of downward offset and scale 1. Opacity multiplies the value's resting opacity. The second query models a change 100 ms after the previous change to the same value. It returns full opacity, zero offset and unit scale. Set `reduce_motion: true` for the settled state. Both time inputs accept finite nonnegative milliseconds. Supply `elapsed_ms` whenever using `since_previous_ms`.
+
+The [shared fixture](../ui/__snapshot__/motion.json) covers three timing curves, disabled motion and interruptions. Apple and Android unit tests compare their native easing functions and transforms against the MoonBit samples. The [Chrome suite](../hosts/web/reading.test.html) pauses running animations at a quarter, half and three quarters of their duration and compares computed opacity and transform matrices to the session. Native tests verify values after interaction and timing functions separately. They do not measure compositor output.
+
+## Typed events
+
+Derive `ToJson` and `FromJson` on a MoonBit event enum. Wrap it with `@ui.ui_event(Event::SetGoal(Twenty))` and decode with `@ui.decode_event` in the app spec.
+The wire value is `{"event":["SetGoal","Twenty"]}`. The object preserves the distinction between an enum carrying data and the bridge's top-level array of batched events. Existing object events can still use `@ui.ui_dispatch`. Validate allowed choices and permissions in the reducer or decoder even when the UI disables an action.
+
+## Controlled text fields
+
+Use the [executable search form](../ui/README.mbt.md) for a complete MoonBit reducer, page and headless interaction test. Declare a field in the same section as other controls.
+
+```mbt
+let field = @ui.text_field(
+  "query", Literal("Search"), model.query, placeholder=Literal("Part name"),
+)
+```
+
+Supply a nonempty accessible label even when a placeholder is present. Both accept translation keys. The field supports one line of plain text and an optional `disabled=true`. SwiftUI, Compose and the browser keep native focus, selection and keyboard handling. The browser waits for composition to finish before sending an edit. Native keyboards can also send intermediate values. Publish the new text immediately and debounce expensive effects separately.
+
+Use `@ui.decode_form_event(raw, on_edit)` in the app spec. It passes `{"$dengui_text":{"id":"query","value":"月光🌙"}}` to `on_edit` as two strings. Return a typed event or reject the edit. Ordinary `@ui.ui_event` actions still decode as before. Use a distinct field ID for each intent across screens and sheets. Validate IDs and model-dependent restrictions in the application. Keep sensitive data out of this control because events, debug traces, snapshots and individual field queries can include the text.
+
+The [shared fixture](../ui/rows/__snapshot__/inventory.json) includes editable and disabled fields and an expected edit generated by MoonBit. The host tests use this fixture for keyboard editing on iOS, cursor movement on Android, editing and refocusing on macOS, and composition events and focus in Chrome. The [session tests](../ui/text_field_test.mbt) cover hidden, disabled and stale targets. Upgrade the host before emitting `text_field` and handle `TextField` in exhaustive matches on `UiItem`.
+
+### Multiline text
+
+For a note, message or profile, keep the entire text in the model.
+
+```mbt
+let bio = @ui.text_area(
+  "bio", Literal("Bio"), model.bio,
+  placeholder=Literal("Tell your story"), min_lines=2, max_lines=5,
+)
+```
+
+Supply `on_edit_area=(id, text) => ...` to `@ui.app`, `@ui.app_with_selector`
+or `@ui.decode_form_event`. The callback returns a typed event just like
+`on_edit`. The wire event `{"$dengui_text_area":{"id":"bio","value":"a\nb"}}`
+requires its own callback, so a multiline event cannot enter a single-line
+handler. Both the constructor and decoder convert CRLF and bare CR to LF.
+The [profile example](../ui/driver/fixtures/navigation/navigation.mbt)
+handles both kinds of edits in one reducer.
+
+The default height range is 3–8 lines. `min_lines` is clamped to 1–64 and
+`max_lines` to 2–64, with the upper bound at least the lower bound. The
+editor scrolls when full. The bounds never truncate text. Browsers with
+`field-sizing: content` grow the textarea as you type. Other browsers
+start at `min_lines` and support scrolling and vertical resizing. The
+hosts retain native selection, focus and keyboard behavior. Update the
+renderers before emitting `text_area` and add `TextArea` to exhaustive
+`UiItem` matches.
+
+`inspect` and `content` omit field values. An explicit `control` request
+includes the last presented text. Individual edits, traces and snapshots
+can contain the entire value. Use these controls for plain text only.
+
+## Headless and Web commands
+
+Create one `@ui.UiSession::new()` per mounted screen. Call `session.present_layout(page)` for typed MoonBit pages or `session.present_json(step.slices["journal"])` for a wire slice. The latter checks style and group coverage as well as IDs, sheet links and picker values before replacing the screen. Use `present(screen)` for interaction-only tests without layout queries. An error leaves the previous session intact. Call `clear()` on removal or to hide a rejected screen, as the Web host does.
+
+The [headless test](../demos/reading/reading_test.mbt) passes JSON to `session.command` and dispatches each returned `event_json` once.
+The Web mount handles dispatch itself. In the served build, try the following in the browser console.
+
+```js
+const { journal, core } = await import('./reading.js')
+journal.command({ cmd: 'layout', width: 1024, font_scale: 1.5, reduce_motion: true })
+const before = journal.command({ cmd: 'control', id: 'goal', option: '50' })
+journal.command({ cmd: 'activate', id: 'goal', option: '50', rev: before.rev })
+journal.command({ cmd: 'activate', id: 'log', rev: journal.command({ cmd: 'state' }).rev })
+core.getViewModel()
+```
+
+| Command | Behavior |
+| --- | --- |
+| `inspect` | Returns the UI revision, screen, sheet, confirmation and currently reachable controls. Event payloads stay private. |
+| `actions` | [Discover commands](./projects.md#discover-available-actions) with the current revision. Use `role` and `id` to select static actions, or `key` and a bounded range for paged actions. Fields have no default value. |
+| `content` | Reads display items from the foreground surface. Optional `pane` selects a visible `page` or `detail`. Defaults to offset 0 and limit 20, with a maximum of 100. Returns `title`, `offset`, `total` and `items` with section IDs. A pending confirmation blocks this read. Field values and event payloads are omitted. |
+| `control` | Looks up one `id` and optional picker `option`. Returns the same metadata as `inspect` for that target, including disabled and selected flags. A text field also returns the last presented `value` at the top level. |
+| `edit` | Requires `rev`, a reachable and enabled field `id` and a string `value`. Use one line for `text_field`. Use LF or CRLF for `text_area`. An empty string clears either field. Returns an edit event. The next presented screen supplies the updated value. |
+| `rows` | Inspect the foreground list without scrolling. For the other visible list in a split view, pass `key` from `page_row_source`. Defaults to offset 0 and limit 20, accepts 1–100 rows. Returns `rev`, `generation`, `total`, `offset`, `next_offset` and `items`. Retain `key` when present or fall back to `row_source`. Optional `generation` and `rev` must match. |
+| `row_control` | Reads one active row action by `key`, zero-based `index` and `generation`. Returns control metadata, including its ID, without scrolling or exposing the business event. |
+| `activate_row` | Requires the same address plus the observed control `id` and UI `rev`. A row marked `requires_confirmation` returns `confirm` and `confirm_row` and withholds the event until acceptance. |
+| `state` | Returns modal state and revision without enumerating controls. |
+| `layout` | Predicts root groups for the supplied safe `width` including page insets. Returns `content_leading`, `content_width`, `gap` and each group's section IDs, columns, `column_width`, `row_count` and motion. Optional `font_scale` defaults to 1 and `reduce_motion` to false. Add `elapsed_ms` for a [frame prediction](#inspecting-a-motion-frame). Hidden roots reject queries. |
+| `activate` | Requires `rev`, `id` and a picker `option` where applicable. Hidden, disabled and already selected options are rejected. |
+| `confirm`, `cancel` | Require `rev` and a pending confirmation. Only `confirm` executes the action. |
+| `dismiss` | Requires `rev` and an open sheet with no pending confirmation. |
+
+Read a fresh revision before each action. Presenting a new screen, clearing it or accepting a mutation advances the UI revision independently of core revisions. Read commands leave it unchanged. Dispatch can cause a synchronous presentation before a Web command returns. During confirmation, other controls are unreachable. Replacing the screen cancels pending confirmation. Clearing a slice also closes its sheet. Core traces record dispatched events. Local dialog navigation is covered separately by UI tests.
+
+For paged commands in MoonBit use `@rows.command(session, core, input)`. Dispatch a returned `event_json` once and present the resulting screen slice if changed. In the Web host, open the sample history and use the mounted journal. Unmounted rows are still addressable. Closing the sheet or opening a confirmation makes them unavailable.
+
+Start with `rows` to discover the count and generation without reading core slices. Every item has an index, ID, role, label, subtitle and value. Action rows also expose the disabled flag and accessory. Only an enabled `action_row` accepts activation. To continue, pass the returned `next_offset` as `offset` and retain the key, revision and generation. A null cursor ends the list. On a stale result, inspect again before acting.
+
+```js
+const {journal} = await import('./reading.js')
+const page = journal.command({cmd:'rows', limit: 5})
+const target = page.items?.find(row => row.role === 'action_row' && !row.disabled)
+if (target) {
+  journal.command({
+    cmd: 'activate_row', key: page.key ?? page.row_source, generation: page.generation,
+    rev: page.rev, index: target.index, id: target.id
+  })
+}
+```
+
+Run `moon test demos/reading ui/rows --target native --deny-warn` to check the reducer and the [wire snapshot](../demos/reading/__snapshot__/journal.json) consumed by both native host suites. After building Web, run `moon run hosts/web/test-reading.mbtx` with Python 3 and Chrome available. Set `CHROME_BIN` if Chrome is outside your PATH. This checks offline mounting, 320/360/771/772/1024px viewports, large text, motion, cancellation, stale commands and seven-event replay.
+
+## Large lists
+
+For fixed-height data use `@ui.row_window(count, row_height=52, viewport=756, scroll=offset)` before constructing rows. Render only `start..<end` at the returned absolute `offset` in a scroll surface of height `extent`. Four rows on each side are prefetched by default. Hosts with a physical height limit can pass `extent_limit` to map their scroll range proportionally to the logical list. The [orders example](../demos/gui_bench/orders.mbt) uses eight million physical pixels to keep the last of a million rows reachable.
+
+When all elements need to remain in the document, the Web host has two [DOM helpers](../hosts/web/deng-keyed.js). Give `reconcile(parent, next)` a dedicated parent and an array of unique elements in display order. Reuse the same element for each surviving semantic ID. The reconciler skips matching prefixes and suffixes and retains a longest common subsequence to minimize moves.
+
+For a fixed-height list inside a scrolling element, `bindFixedRows` keeps the same identities in ordered blocks. It reserves space for every row and lets the browser skip layout of distant blocks. This still uses memory proportional to the row count. The row height must include all spacing.
+
+```js
+import { bindFixedRows } from './deng-keyed.js'
+const list = bindFixedRows(scrollPort, rowsContainer, 52)
+list.update(orderedElements)
+// Before unmounting the list
+list.destroy()
+```
+
+### Wrapping content
+
+Use [`MeasuredRows`](../ui/measured_rows.mbt) for a fixed ordering of variable-height rows. A sparse Fenwick tree stores deviations from the estimate for blocks of 32 rows. A block stores its first exception inline and allocates a fixed array when another row differs. Construction needs no per-row storage. Lookups and updates take logarithmic time. Measurements accumulate as new rows are visited.
+
+1. Create one index per list and available width. Use `window` to place the mounted range as above.
+2. Capture `rows.anchor(scroll~, viewport~, gap=12.0)` before measuring if cards are spaced 12 units apart. The default gap is zero. Call `rows.measure(i, height)` with the logical height including the following gap. Omit spacing after the final row. If the viewport starts in a gap, the next visible row becomes the anchor with a negative inset equal in magnitude to the remaining space.
+3. Call `rows.restore(anchor, viewport~)` once after the batch. This keeps the leading row and inset where possible, or pins the bottom when already at the end. On width changes capture with the old index and restore with a fresh one. Use the same `extent_limit` throughout.
+4. Restore `@ui.RowAnchor::at(i)` to seek to a zero-based row. Near the end the scroll offset is clamped so the viewport stays full.
+
+On Web, [`bindMeasuredRows`](../hosts/web/deng-keyed.js) runs this loop with a [MoonBit JS module](../hosts/web/measured/entry.mbt) and `ResizeObserver`. Give the list a dedicated scroll container with a bounded height and `overflow:auto`. Return one element without margins per item. A call to `read` must synchronously return exactly the requested items.
+
+The browser can round `scrollTop` by a fraction of a pixel. With a compressed scrollbar this can shift content several logical pixels. The binding keeps the precise anchor until the scroll position changes, compensates for rounding when placing the mounted block and preserves the anchor on reflow. See the [million-message measurements](./gui-bench.md#one-million-wrapping-messages).
+
+```js
+import { bindMeasuredRows } from './deng-keyed.js'
+import * as index from './measured.js'
+
+const { count, generation } = core.getSlices().feed
+const list = bindMeasuredRows(port, {
+  index, count, gap: 12, estimate: width => width < 480 ? 135 : 85,
+  read: (offset, limit) => core.readRows('feed', offset, limit, generation).items,
+  render: (item, i) => renderCard(item, i),
+})
+if (count) list.scrollToRow(count - 1)
+// On unmount or before replacing the source
+list.destroy()
+```
+
+The [dashboard](../hosts/web/dashboard.js) bundles the JS module and exports the optional `deng_rows` bridge function. [`Slice::rows`](../core/rows.mbt) projects a pure, immutable key into a count and an item accessor. Include all dependencies of both in the key. The ordinary step carries just the list descriptor. Hosts can read up to 100 items per call with `Core::read_rows`. The [agent protocol](./agent-native-v2.md#commands) supports the same reads. Recreate the binding on generation changes, including reorders. Only mounted cards participate in browser find and accessibility traversal. Use full rendering when the whole document must be available at once.
 
 ## Primitive Mapping
 
@@ -18,8 +690,11 @@ Hosts render `UiScreen` with real platform primitives (`NavigationStack` + `.ins
 | `UiItem::Row` / `ActionRow` | `LabeledContent` / `Button` row + `UiAccessory` | M3 list row + ripple click + chevron/badge/check |
 | `UiItem::Picker` | `Picker` (`.segmented` / `.menu`) | `SingleChoiceSegmentedButtonRow` (collapses vertically >= 1.3x font scale) |
 | `UiItem::Toggle` | `Toggle` | M3 `Switch` row |
+| `UiItem::Progress` | Linear `ProgressView` | `LinearProgressIndicator` with range and state description |
+| `UiItem::Graphic` | `Canvas` with an accessible label and value | Cached paths and image semantics |
+| `UiItem::TextField` | Labeled `TextField` | M3 `OutlinedTextField` |
 | `UiItem::Banner` | Inline status/error row + Retry | `Surface` banner + `Icons.Rounded.WifiOff`/`Sync` |
-| `UiItem::Button` + `UiConfirm` | `Button(role:)` + `.confirmationDialog` | M3 `Button`/`OutlinedButton` + `AlertDialog` |
+| `UiItem::Button` + `UiConfirm` | `Button(role:)` + `.alert` or `.confirmationDialog` | M3 `Button`/`OutlinedButton` + `AlertDialog` |
 | `UiSheet` | `.sheet` + `NavigationStack` | `ModalBottomSheet` |
 
 ## Escape-Hatch Rule

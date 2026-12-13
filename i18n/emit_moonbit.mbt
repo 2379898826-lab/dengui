@@ -3,16 +3,120 @@
 fn escape_moonbit_string_literal(s : String) -> String {
   let buf = StringBuilder()
   for ch in s {
-    match ch {
-      '\\' => buf.write_string("\\\\")
-      '"' => buf.write_string("\\\"")
-      '\n' => buf.write_string("\\n")
-      '\r' => buf.write_string("\\r")
-      '\t' => buf.write_string("\\t")
-      _ => buf.write_char(ch)
-    }
+    write_moonbit_char(buf, ch)
   }
   buf.to_string()
+}
+
+///|
+fn write_moonbit_char(buf : StringBuilder, ch : Char) -> Unit {
+  match ch {
+    '\\' => buf.write_string("\\\\")
+    '"' => buf.write_string("\\\"")
+    '\n' => buf.write_string("\\n")
+    '\r' => buf.write_string("\\r")
+    '\t' => buf.write_string("\\t")
+    _ if ch < ' ' =>
+      buf.write_string("\\u{" + ch.to_int().to_string(radix=16) + "}")
+    _ => buf.write_char(ch)
+  }
+}
+
+///|
+// Include reserved words that produce warnings under --deny-warn, plus
+// the generated method's receiver. Spaces delimit complete identifiers.
+let moonbit_reserved : String = " abstract alias and as assert assume async await break catch const " +
+  "constructor continue declare defer define derive do downcast dyn " +
+  "else enum errdefer export extend extern false final finally fn for " +
+  "guard if impl import in include is lazy let letrec lexmatch local " +
+  "loop macro match method module move mut namespace noasync noraise " +
+  "opaque override package priv protected pub raise readonly ref resume " +
+  "return sealed self static struct suberror super test throw trait " +
+  "true try type typeof unsafe using var virtual void volatile where " +
+  "while with yield "
+
+///|
+// Escaping the prefix itself keeps "type" and "arg_type" distinct.
+fn moonbit_label(name : String) -> String {
+  if name.get_char(0) is Some(first) &&
+    first >= 'a' &&
+    first <= 'z' &&
+    !name.has_prefix("arg_") &&
+    !moonbit_reserved.contains(" " + name + " ") {
+    name
+  } else {
+    "arg_" + name
+  }
+}
+
+///|
+// Compile each literal and interpolation exactly once, before the app
+// ships. User-provided values never pass through a template parser.
+fn moonbit_interpolation(raw : String) -> String {
+  let buf = StringBuilder()
+  let parsed = walk_template(raw, ch => write_moonbit_char(buf, ch), name => {
+    buf.write_string("\\{" + moonbit_label(name) + "}")
+  })
+  match parsed {
+    Ok(_) => buf.to_string()
+    Err(_) => escape_moonbit_string_literal(raw)
+  }
+}
+
+///|
+fn emit_moonbit_messages(
+  out : StringBuilder,
+  spec : StringSpec,
+  locale_ty : String,
+) -> Unit {
+  for entry in spec.entries {
+    let helper = "text_" + to_snake_case(entry.key)
+    out.write_string("\n///|\n/// " + entry.key + "\n")
+    out.write_string("pub fn \{locale_ty}::\{helper}(self : \{locale_ty}")
+    for param in entry.params {
+      let ty = match param.ty {
+        PInt => "Int32"
+        PString => "String"
+      }
+      out.write_string(", " + moonbit_label(param.name) + "~ : " + ty)
+    }
+    out.write_string(") -> String {\n  match self {\n")
+    for loc in spec.locales {
+      let body = moonbit_interpolation(entry.values.get(loc).unwrap_or(""))
+      out.write_string("    \{to_pascal_case(loc)} => \"\{body}\"\n")
+    }
+    out.write_string("  }\n}\n")
+  }
+}
+
+///|
+// Hosts can include or omit the Chinese script for the same region.
+// Resolve aliases at generation time. Never overwrite an exact entry
+// or use a region to override an explicitly different script.
+fn locale_matches(locales : Array[String]) -> Map[String, String] {
+  let result : Map[String, String] = Map([])
+  for tag in locales {
+    result[tag.to_lower()] = to_pascal_case(tag)
+  }
+  for
+    (script, region) in [
+      ("hans", "cn"),
+      ("hans", "sg"),
+      ("hant", "tw"),
+      ("hant", "hk"),
+      ("hant", "mo"),
+    ] {
+    let short = "zh-" + region
+    let parent = "zh-" + script
+    let full = parent + "-" + region
+    match (result.get(short), result.get(full), result.get(parent)) {
+      (None, Some(locale), _) | (None, None, Some(locale)) =>
+        result[short] = locale
+      (Some(locale), None, _) => result[full] = locale
+      _ => ()
+    }
+  }
+  result
 }
 
 ///|
@@ -61,6 +165,28 @@ pub fn emit_moonbit(spec : StringSpec) -> String {
   buf.write_string("    _ => None\n")
   buf.write_string("  }\n")
   buf.write_string("}\n\n")
+
+  buf.write_string("///|\n")
+  buf.write_string(
+    "/// Match a host tag and its parents, then fall back to the catalog default.\n",
+  )
+  buf.write_string(
+    "pub fn \{locale_ty}::resolve(tag : String) -> \{locale_ty} {\n",
+  )
+  buf.write_string(
+    "  let mut current = tag.trim().to_owned().replace_all(old=\"_\", new=\"-\").to_lower()\n",
+  )
+  buf.write_string("  while !current.is_empty() {\n    match current {\n")
+  for name, variant in locale_matches(spec.locales) {
+    let tag = escape_moonbit_string_literal(name)
+    buf.write_string("      \"\{tag}\" => return \{variant}\n")
+  }
+  buf.write_string("      _ => ()\n    }\n")
+  buf.write_string(
+    "    guard current.rev_find(\"-\") is Some(end) else { break }\n",
+  )
+  buf.write_string("    current = current[:end].to_owned()\n  }\n")
+  buf.write_string("  \{default_variant}\n}\n\n")
 
   buf.write_string("///|\n")
   buf.write_string(
@@ -129,6 +255,7 @@ pub fn emit_moonbit(spec : StringSpec) -> String {
     buf.write_string("pub fn \{key_ty}::to_json(self : \{key_ty}) -> Json {\n")
     buf.write_string("  Json::string(self.to_key())\n")
     buf.write_string("}\n")
+    emit_moonbit_messages(buf, spec, locale_ty)
   }
   buf.to_string()
 }

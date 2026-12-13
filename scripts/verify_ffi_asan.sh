@@ -1,5 +1,5 @@
 #!/bin/bash
-# C-FFI UTF-16 refcount leak & AddressSanitizer audit across 10,000 ABI calls.
+# Check UTF-16 ownership under AddressSanitizer, then repeat with serialized workers.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

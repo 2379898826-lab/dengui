@@ -200,6 +200,84 @@ test "mid-session trace_start checkpoints state and replay detects rev mismatche
 }
 
 ///|
+test "local replay catches output drift even with matching revision numbers" {
+  let mut label = "original"
+  let spec = debug_test_spec()
+  let core = @core.Core::new({
+    ..spec,
+    view_slices: fn(_, _) { { "label": Json::string(label) } },
+  })
+  ignore(core.debug_command("{\"cmd\":\"trace_start\"}"))
+  ignore(core.snapshot())
+  ignore(core.dispatch(AddItem("x")))
+  ignore(core.debug_command("{\"cmd\":\"trace_stop\"}"))
+  let first = parse_obj(core.debug_command("{\"cmd\":\"trace_replay\"}"))
+  assert_eq(first["verified"], Json::boolean(true))
+  assert_eq(first["compared_final_state"], Json::boolean(true))
+  label = "different"
+  let drift = parse_obj(core.debug_command("{\"cmd\":\"trace_replay\"}"))
+  assert_eq(drift["final_rev"], first["final_rev"])
+  assert_eq(drift["verified"], Json::boolean(false))
+  assert_true(
+    drift["errors"].stringify().contains("final state mismatch: slices"),
+  )
+}
+
+///|
+test "debug rejects malformed trace metadata and fractional effect ids without side effects" {
+  let core = @core.Core::new(debug_test_spec())
+  ignore(core.snapshot())
+  ignore(core.dispatch(Fetch))
+  let invalid = parse_obj(
+    core.debug_command("{\"cmd\":\"resolve\",\"id\":1.9}"),
+  )
+  assert_eq(invalid["ok"], Json::boolean(false))
+  assert_eq(core.pending_effects().length(), 1)
+  let bad_shape = parse_obj(
+    core.debug_command("{\"cmd\":\"trace_replay\",\"entries\":{}}"),
+  )
+  assert_eq(bad_shape["ok"], Json::boolean(false))
+  let malformed =
+    #|{"cmd":"trace_replay","entries":[{"op":"dispatch","event":{"type":"fetch"},"seq":2},{"op":"resolve","id":1.9},{"op":"set_env","env":{},"rev_after":1.5},{"op":"set_env","env":{},"rev_after":"1"},{"op":"typed_dispatch"}]}
+  let report = parse_obj(core.debug_command(malformed))
+  assert_eq(report["verified"], Json::boolean(false))
+  assert_eq(report["replayed"], Json::number(0.0))
+  guard report["errors"] is Array(errors) else { fail("missing errors") }
+  assert_eq(errors.length(), 5)
+  assert_eq(core.pending_effects().length(), 1)
+}
+
+///|
+test "portable JSON replay rebuilds selectors, without touching the live runtime" {
+  let core = @core.Core::with_slices(
+    debug_test_spec(),
+    {
+      "status": @core.Slice::select(fn(m, _) { m.status }, Json::string),
+      "compact": @core.Slice::select(fn(_, e) { e.is_compact() }, Json::boolean),
+    },
+    mirror=true,
+  )
+  ignore(core.snapshot())
+  ignore(core.debug_command("{\"cmd\":\"trace_start\"}"))
+  ignore(core.dispatch_json("[{\"type\":\"fetch\"}]"))
+  ignore(core.resolve(1, "\"done\""))
+  ignore(core.set_env_json("{\"viewport_width\":320}"))
+  ignore(core.debug_command("{\"cmd\":\"trace_stop\"}"))
+  let exported = parse_obj(core.debug_command("{\"cmd\":\"trace_export\"}"))
+  let expected = core.view_model()
+  ignore(core.set_env_json("{}"))
+  let cmd = Json::object({
+    "cmd": Json::string("trace_replay"),
+    "entries": exported["entries"],
+  })
+  let result = parse_obj(core.debug_command(cmd.stringify()))
+  assert_eq(result["verified"], Json::boolean(true))
+  assert_eq(result["replayed"], Json::number(3.0))
+  assert_eq(result["view_model"], expected)
+  assert_true(core.view_model() != expected)
+}
+
+///|
 test "debug command rejects invalid inputs cleanly" {
   let core = @core.Core::new(debug_test_spec())
   let bad_json = parse_obj(core.debug_command("{bad"))

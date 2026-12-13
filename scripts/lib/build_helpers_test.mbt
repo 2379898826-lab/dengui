@@ -102,3 +102,42 @@ test "android_abi_triple and parse_abi_list handle supported ABIs" {
     content="[\"arm64-v8a\", \"x86_64\"]",
   )
 }
+
+///|
+test "iOS packages keep conditional imports intact and exclude test dependencies" {
+  let pkg =
+    #|import { "base", "path/to/helper" @helper,
+    #|  "other" }
+    #|#cfg(target="js")
+    #|// These two blocks intentionally share an alias.
+    #|import { "browser" @platform }
+    #|#cfg(
+    #|  target="native"
+    #|)
+    #|import {
+    #| "apple" @platform,
+    #|}
+    #|#cfg(target="js") import { "unused" } for "test"
+    #|import { "test-only" }
+    #|for "wbtest"
+  let imports = @lib.parse_moon_pkg_imports(pkg)
+  assert_eq(imports.length(), 5)
+  assert_eq(imports[1], "\"path/to/helper\" @helper")
+  let rendered = @lib.render_ios_xcf_moon_pkg(
+    imports,
+    "arm64-apple-ios17.0",
+    "/sdk",
+    "-mios-version-min=17.0",
+    ["entry.mbt"],
+  )
+  assert_true(
+    rendered.contains("#cfg(target=\"js\")\nimport { \"browser\" @platform }"),
+  )
+  assert_true(
+    rendered.contains(
+      "#cfg( target=\"native\" )\nimport {\n\"apple\" @platform,",
+    ),
+  )
+  assert_false(rendered.contains("\"test-only\""))
+  assert_false(rendered.contains("\"unused\""))
+}

@@ -1,9 +1,6 @@
 package ai.dengui.android
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,13 +57,19 @@ internal fun parseWebSocketText(text: String): Any {
   return parsed ?: JSONObject().put("type", "text").put("body", text)
 }
 
-class SubscriptionRuntime(
-  private val context: Context? = null,
-  private val httpClient: OkHttpClient = OkHttpClient.Builder()
-    .cookieJar(InMemoryCookieJar())
-    .build(),
+class SubscriptionRuntime private constructor(
+  private val context: Context?,
+  client: Lazy<OkHttpClient>,
 ) {
-  constructor(context: Context, effectRuntime: EffectRuntime) : this(context, effectRuntime.httpClient)
+  @JvmOverloads
+  constructor(context: Context? = null, httpClient: OkHttpClient? = null) : this(context, lazy {
+    httpClient ?: OkHttpClient.Builder().cookieJar(InMemoryCookieJar()).build()
+  })
+
+  constructor(context: Context, effectRuntime: EffectRuntime) :
+    this(context, lazy { effectRuntime.httpClient })
+
+  private val httpClient by client
   private class Entry(
     val cancel: () -> Unit,
     val send: ((Any?) -> JSONObject)? = null,
@@ -127,26 +130,13 @@ class SubscriptionRuntime(
       }
 
       "network" -> {
-        val cm = context?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        if (cm == null) {
-          emit(id, JSONObject().put("online", true))
-          Entry(cancel = {})
-        } else {
-          val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
-          val initialOnline = activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-          emit(id, JSONObject().put("online", initialOnline))
-          val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-              emit(id, JSONObject().put("online", true))
-            }
-
-            override fun onLost(network: Network) {
-              emit(id, JSONObject().put("online", false))
-            }
-          }
-          cm.registerDefaultNetworkCallback(cb)
-          Entry(cancel = { runCatching { cm.unregisterNetworkCallback(cb) } })
+        val monitor = DefaultNetworkMonitor(context) { online ->
+          emit(id, JSONObject().put("online", online))
         }
+        // A synchronous initial event may immediately stop or replace us.
+        entries[key] = Entry(cancel = monitor::stop)
+        monitor.start()
+        return
       }
 
       "ws" -> {
@@ -155,17 +145,23 @@ class SubscriptionRuntime(
           emit(id, JSONObject().put("type", "error").put("error", "invalid ws url"))
           return
         }
-        val reqBuilder = Request.Builder().url(url)
-        val headers = payload.optJSONObject("headers")
-        if (headers != null) {
-          val keys = headers.keys()
-          while (keys.hasNext()) {
-            val k = keys.next()
-            reqBuilder.addHeader(k, headers.optString(k, ""))
+        val request = try {
+          val reqBuilder = Request.Builder().url(url)
+          val headers = payload.optJSONObject("headers")
+          if (headers != null) {
+            val keys = headers.keys()
+            while (keys.hasNext()) {
+              val k = keys.next()
+              reqBuilder.addHeader(k, headers.optString(k, ""))
+            }
           }
+          reqBuilder.build()
+        } catch (_: IllegalArgumentException) {
+          emit(id, JSONObject().put("type", "error").put("error", "invalid ws request"))
+          return
         }
         val ws = httpClient.newWebSocket(
-          reqBuilder.build(),
+          request,
           object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
               emit(id, JSONObject().put("type", "open"))

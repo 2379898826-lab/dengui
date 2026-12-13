@@ -1,6 +1,6 @@
 ///|
 test "chat_realtime sign-in hydrates sqlite, runs ws/net subs, and scopes slices" {
-  let core = @core.Core::new(@chat_realtime.spec())
+  let core = @chat_realtime.runtime()
   let s0 = core.snapshot()
   assert_eq(s0.effects.length(), 1)
   assert_eq(s0.effects[0].kind, "storage.get")
@@ -165,7 +165,7 @@ test "chat_realtime restores stored address, decodes json events, and handles si
 
 ///|
 test "chat_realtime v0.6 plugins, migrations, peer switching, and realtime reconnect" {
-  let app = @testing.TestApp::start(@chat_realtime.spec())
+  let app = @testing.TestApp::from_core(@chat_realtime.runtime())
   app.assert_emitted("storage.get")
   app.resolve_storage_get(None)
   app.assert_settled()

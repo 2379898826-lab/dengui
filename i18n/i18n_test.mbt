@@ -425,9 +425,85 @@ test "L10n resolve helpers are emitted for dynamic UiText lookup" {
     #|}
   let spec = must_parse_strings(raw)
   let swift = @i18n.emit_swift(spec)
-  assert_true(swift.contains("static func resolve(_ key: String, args: [String: String] = [:]) -> String"))
+  assert_true(
+    swift.contains(
+      "static func resolve(_ key: String, args: [String: String] = [:]) -> String",
+    ),
+  )
   let kt = @i18n.emit_kotlin(spec, package_name="com.example.dyn.generated")
-  assert_true(kt.contains("fun resolve(context: Context, key: String, args: Map<String, String> = emptyMap()): String"))
-  assert_true(kt.contains("\"nav.inbox\" -> context.getString(R.string.nav_inbox)"))
-  assert_true(kt.contains("\"chat.unread\" -> context.getString(R.string.chat_unread, (args[\"count\"]?.toIntOrNull() ?: 0))"))
+  assert_true(
+    kt.contains(
+      "fun resolve(context: Context, key: String, args: Map<String, String> = emptyMap()): String",
+    ),
+  )
+  assert_true(
+    kt.contains("\"nav.inbox\" -> context.getString(R.string.nav_inbox)"),
+  )
+  assert_true(
+    kt.contains(
+      "\"chat.unread\" -> context.getString(R.string.chat_unread, (args[\"count\"]?.toIntOrNull() ?: 0))",
+    ),
+  )
+}
+
+///|
+test "locale resolution rejects case and generated variant collisions" {
+  let spec = must_parse_strings(
+    (
+      #|{"name":"Cards", "default_locale":"en", "locales":["en","EN","en-AB","en-a-b"], "entries":[]}
+    ),
+  )
+  guard @i18n.audit_strings(spec) is Err(errors) else {
+    fail("expected duplicate tags")
+  }
+  assert_true(errors.join("\n").contains("only by case"))
+  assert_true(errors.join("\n").contains("share MoonBit variant 'EnAB'"))
+}
+
+///|
+test "typed messages and resource formats share the same placeholder boundaries" {
+  let spec = must_parse_strings(
+    (
+      #|{
+      #|  "name": "Cards", "default_locale": "en", "locales": ["en", "ja"],
+      #|  "entries": [{
+      #|    "key": "cards.count",
+      #|    "params": [{"name":"type","type":"string"}, {"name":"count","type":"int"}],
+      #|    "values": {
+      #|      "en":"{{{type}}}: {count} 100% {type}",
+      #|      "ja":"{count} {type}@{{ok}}"
+      #|    }
+      #|  }]
+      #|}
+    ),
+  )
+  assert_true(@i18n.audit_strings(spec) is Ok(_))
+  let code = @i18n.emit_moonbit(spec)
+  assert_true(code.contains("pub fn CardsLocale::resolve(tag : String)"))
+  assert_true(
+    code.contains(
+      "CardsLocale::text_cards_count(self : CardsLocale, arg_type~ : String, count~ : Int32)",
+    ),
+  )
+  assert_true(code.contains("{\\{arg_type}}: \\{count} 100% \\{arg_type}"))
+  let xml = @i18n.emit_android_res(spec)
+  assert_true(xml[0].1.contains("{%1$s}: %2$d 100%% %1$s"))
+  assert_true(xml[1].1.contains("%2$d %1$s@{ok}"))
+}
+
+///|
+test "generated locale matching respects script, region and explicit overrides" {
+  let spec = must_parse_strings(
+    (
+      #|{"name":"Titles","default_locale":"en","locales":["en","zh-Hans","zh-Hant","zh-HK","zh-SG"],"entries":[]}
+    ),
+  )
+  assert_true(@i18n.audit_strings(spec) is Ok(_))
+  let code = @i18n.emit_moonbit(spec)
+  assert_true(code.contains("\"zh-cn\" => return ZhHans\n"))
+  assert_true(code.contains("\"zh-tw\" => return ZhHant\n"))
+  assert_true(code.contains("\"zh-hant-hk\" => return ZhHK\n"))
+  assert_true(code.contains("\"zh-sg\" => return ZhSG\n"))
+  assert_false(code.contains("\"zh-sg\" => return ZhHans\n"))
+  assert_false(code.contains("\"zh-hans-hk\""))
 }

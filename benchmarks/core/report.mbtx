@@ -1,0 +1,175 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/test",
+}
+----
+
+///|
+#derive(FromJson)
+struct Sample {
+  name : String
+  min : Double
+  median : Double
+  max : Double
+  runs : Int32
+  batch_size : Int32
+}
+
+///|
+#derive(FromJson)
+struct Run {
+  binary : String
+  samples : Array[Sample]
+}
+
+///|
+#derive(FromJson)
+struct Report {
+  schema : Int32
+  unit : String
+  system : String
+  compiler : String
+  profile : String
+  sha256 : Map[String, String]
+  processes : Array[Run]
+}
+
+///|
+let order : ReadOnlyArray[String] = [
+  "baseline", "fixed", "fixed", "baseline", "fixed", "baseline", "baseline", "fixed",
+  "page", "page", "page", "page", "wire", "wire", "wire", "wire",
+]
+
+///|
+fn workloads(binary : String) -> Array[String] {
+  let names = []
+  if binary == "baseline" || binary == "fixed" {
+    for size in [1, 32, 256] {
+      for count in [0, 1] {
+        names.push("selected_\{size}_changed_\{count}")
+      }
+    }
+  } else {
+    let pair = if binary == "page" {
+      ["whole", "select"]
+    } else {
+      ["detached", "host"]
+    }
+    for size in [1, 32] {
+      for kind in ["background", "visible"] {
+        for mode in pair {
+          names.push("\{kind}_\{size}_\{mode}")
+        }
+      }
+    }
+  }
+  names
+}
+
+///|
+fn summary(r : Report) -> Json raise {
+  guard r.schema == 1 &&
+    r.unit == "us" &&
+    r.system != "" &&
+    r.compiler != "" &&
+    r.profile == "native release" &&
+    r.processes.length() == order.length() &&
+    r.sha256.length() == 4 &&
+    r.sha256.get("baseline") != r.sha256.get("fixed") else {
+    fail("expected a complete native release series")
+  }
+  let results : Map[String, Array[Double]] = Map([])
+  for i, run in r.processes {
+    let names = workloads(order[i])
+    guard run.binary == order[i] &&
+      run.samples.length() == names.length() &&
+      r.sha256.get(run.binary) is Some(digest) &&
+      digest.length() == 64 &&
+      digest.iter().all(c => c.is_ascii_hexdigit()) else {
+      fail("missing or misordered process \{i}")
+    }
+    for j, s in run.samples {
+      guard names[j] == s.name &&
+        s.batch_size > 0 &&
+        s.runs == 10 &&
+        0.0 < s.min &&
+        s.min <= s.median &&
+        s.median <= s.max &&
+        s.max.is_finite() else {
+        fail("invalid process \{i} sample \{j}")
+      }
+      let key = run.binary + "." + s.name
+      let values = results.get(key).unwrap_or([])
+      values.push(s.median)
+      results[key] = values
+    }
+  }
+  let output : Map[String, Json] = Map([])
+  for key, values in results {
+    values.sort()
+    guard values is [_, a, b, _] else { fail("expected four processes") }
+    output[key] = Json((a + b) / 2.0)
+  }
+  Json::object(output)
+}
+
+///|
+test "compute the median of process medians and reject broken series" {
+  let r : Report = {
+    schema: 1,
+    unit: "us",
+    system: "test",
+    compiler: "moon",
+    profile: "native release",
+    sha256: {
+      "baseline": "a".repeat(64),
+      "fixed": "b".repeat(64),
+      "page": "c".repeat(64),
+      "wire": "d".repeat(64),
+    },
+    processes: Array::makei(order.length(), i => {
+      let binary = order[i]
+      let samples = workloads(binary).map(name => Sample::{
+        name,
+        min: 0.5,
+        median: (i + 1).to_double(),
+        max: 20.0,
+        runs: 10,
+        batch_size: 4,
+      })
+      Run::{ binary, samples, }
+    }),
+  }
+  assert_true(
+    summary(r)
+    is { "baseline.selected_1_changed_0": 5, "wire.visible_32_host": 14.5, .. },
+  )
+  let row = r.processes[0]
+  r.processes[0] = r.processes[1]
+  @test.assert_raise(() => summary(r))
+  r.processes[0] = row
+  let samples = row.samples
+  let s = samples[0]
+  for
+    invalid in [
+      { ..s, name: samples[1].name, },
+      { ..s, median: 21.0, },
+      { ..s, runs: 9, },
+    ] {
+    samples[0] = invalid
+    @test.assert_raise(() => summary(r))
+  }
+  samples[0] = s
+  ignore(r.processes.pop())
+  @test.assert_raise(() => summary(r))
+}
+
+///|
+async fn main {
+  guard @env.args() is [_, path] else { fail("expected the report path") }
+  let raw = @json.parse(@fs.read_text(path))
+  println(summary(@json.from_json(raw)).stringify(indent=2))
+}

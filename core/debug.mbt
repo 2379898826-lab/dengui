@@ -144,6 +144,26 @@ fn check_wait_match(value : Json?, obj : Map[String, Json]) -> Bool {
 }
 
 ///|
+fn positive_int32(n : Double) -> Bool {
+  n >= 1.0 && n <= 2147483647.0 && n.to_int().to_double() == n
+}
+
+///|
+fn page_bounds(obj : Map[String, Json]) -> Result[(Int32, Int32), String] {
+  let offset = match obj.get("offset") {
+    None => 0
+    Some(Number(n, ..)) if n == 0.0 || positive_int32(n) => n.to_int()
+    _ => return Err("expected a non-negative Int32 offset")
+  }
+  let limit = match obj.get("limit") {
+    None => 20
+    Some(Number(n, ..)) if positive_int32(n) && n <= 100.0 => n.to_int()
+    _ => return Err("expected a limit from 1 to 100")
+  }
+  Ok((offset, limit))
+}
+
+///|
 fn[Model, Event] check_replay_rev(
   eobj : Map[String, Json],
   fresh : Core[Model, Event],
@@ -151,20 +171,47 @@ fn[Model, Event] check_replay_rev(
   errors : Array[Json],
 ) -> Bool {
   match eobj.get("rev_after") {
-    Some(Number(expected_num, ..)) => {
-      let expected = expected_num.to_int()
-      if fresh.rev() != expected {
+    Some(Number(expected_num, ..)) =>
+      if fresh.rev().to_double() != expected_num {
         errors.push(
           Json::string(
-            "trace \{op} rev mismatch: expected \{expected}, got \{fresh.rev()}",
+            "trace \{op} rev mismatch: expected \{expected_num}, got \{fresh.rev()}",
           ),
         )
         false
       } else {
         true
       }
+    None => true
+    Some(_) => {
+      errors.push(Json::string("trace \{op} invalid rev_after"))
+      false
     }
-    _ => true
+  }
+}
+
+///|
+// Keep just the final observable state, not every intermediate ViewModel.
+// Only local replay can compare against this checkpoint.
+fn[Model, Event] Core::observable_state(
+  self : Core[Model, Event],
+) -> Map[String, Json] {
+  let slices : Map[String, Json] = Map([])
+  for key, encoded in self.last_slices {
+    slices[key] = Json::string(encoded)
+  }
+  {
+    "rev": Json::number(self.rev.to_double()),
+    "view_model": self.last_vm,
+    "slices": Json::object(slices),
+    "env": self.env.to_json_value(),
+    "pending_effects": Json::array(
+      self.pending_effects().map(PendingEffectInfo::to_json_value),
+    ),
+    "active_subscriptions": Json::array(
+      self.active_subscriptions().map(ActiveSubInfo::to_json_value),
+    ),
+    "next_effect_id": Json::number(self.next_effect_id.to_double()),
   }
 }
 
@@ -174,25 +221,27 @@ fn[Model, Event] Core::replay_entries(
   entries : Array[Json],
   use_checkpoint~ : Bool = false,
 ) -> String {
-  let fresh = if use_checkpoint {
-    match self.trace_checkpoint {
-      Some(cp) => Core::from_checkpoint(self.spec, cp)
-      None => {
-        let f = Core::new(self.spec)
-        ignore(f.snapshot())
-        f
-      }
-    }
+  let fresh = if use_checkpoint && self.trace_checkpoint is Some(cp) {
+    self.from_checkpoint(cp)
   } else {
-    let f = Core::new(self.spec)
-    ignore(f.snapshot())
+    let f = Core::with_slices(self.spec, self.selectors, mirror=self.mirror)
+    // Older traces and captures started on a mounted screen expect a
+    // snapshot before dispatch. Explicit cold entries start at revision 0.
+    if !(entries is [{ "cold_start": true, .. }, ..]) {
+      ignore(f.snapshot())
+    }
     f
   }
   let errors : Array[Json] = []
   let mut replayed = 0
-  for entry in entries {
+  for index, entry in entries {
     guard entry is Object(eobj) else {
-      errors.push(Json::string("trace entry is not an object"))
+      errors.push(Json::string("entries[\{index}] must be an object"))
+      continue
+    }
+    if eobj.get("seq") is Some(seq) &&
+      seq != Json::number((index + 1).to_double()) {
+      errors.push(Json::string("entries[\{index}] expected seq \{index + 1}"))
       continue
     }
     let op = match eobj.get("op") {
@@ -203,6 +252,32 @@ fn[Model, Event] Core::replay_entries(
       }
     }
     match op {
+      "snapshot" => {
+        ignore(fresh.snapshot())
+        if check_replay_rev(eobj, fresh, op, errors) {
+          replayed += 1
+        }
+      }
+      "typed_dispatch" => {
+        // Only in-process traces can carry an arbitrary MoonBit Event.
+        guard use_checkpoint else {
+          errors.push(
+            Json::string("entries[\{index}] typed event requires local replay"),
+          )
+          continue
+        }
+        match self.trace[index].kind {
+          TraceTyped(event) => ignore(fresh.dispatch(event))
+          TraceBatch(events) => ignore(fresh.dispatch_batch(events))
+          _ => {
+            errors.push(Json::string("entries[\{index}] missing local event"))
+            continue
+          }
+        }
+        if check_replay_rev(eobj, fresh, op, errors) {
+          replayed += 1
+        }
+      }
       "dispatch" =>
         match eobj.get("event") {
           Some(ev) =>
@@ -218,7 +293,7 @@ fn[Model, Event] Core::replay_entries(
         }
       "resolve" =>
         match eobj.get("id") {
-          Some(Number(id_num, ..)) => {
+          Some(Number(id_num, ..)) if positive_int32(id_num) => {
             let eff_id = id_num.to_int()
             let prev_resolves = fresh.resolve_count
             let result_val = eobj.get("result").unwrap_or(Json::null())
@@ -233,12 +308,12 @@ fn[Model, Event] Core::replay_entries(
               replayed = replayed + 1
             }
           }
-          _ => errors.push(Json::string("resolve trace entry missing id"))
+          _ => errors.push(Json::string("entries[\{index}] invalid effect id"))
         }
       "set_env" =>
         match eobj.get("env") {
           Some(env_val) => {
-            ignore(fresh.set_env(parse_environment(env_val.stringify())))
+            ignore(fresh.apply_env_json(env_val))
             if check_replay_rev(eobj, fresh, op, errors) {
               replayed = replayed + 1
             }
@@ -248,7 +323,23 @@ fn[Model, Event] Core::replay_entries(
       other => errors.push(Json::string("unknown trace op: " + other))
     }
   }
+  let expected = if !use_checkpoint {
+    None
+  } else if self.tracing {
+    Some(self.observable_state())
+  } else {
+    self.trace_outcome
+  }
+  if expected is Some(fields) {
+    let actual = fresh.observable_state()
+    for name, value in fields {
+      if actual.get(name) != Some(value) {
+        errors.push(Json::string("final state mismatch: " + name))
+      }
+    }
+  }
   ok_json({
+    "compared_final_state": Json::boolean(expected is Some(_)),
     "verified": Json::boolean(errors.length() == 0),
     "replayed": Json::number(replayed.to_double()),
     "final_rev": Json::number(fresh.rev().to_double()),
@@ -284,6 +375,106 @@ pub fn[Model, Event] Core::debug_command(
         "rev": Json::number(self.rev.to_double()),
         "view_model": self.last_vm,
       })
+    "slices" => {
+      let names = self.last_slices.keys().to_array()
+      names.sort_by(fn(a, b) { a.lexical_compare(b) })
+      ok_json({
+        "rev": Json::number(self.rev.to_double()),
+        "slices": Json::array(
+          names.map(fn(key) {
+            Json::object({
+              "key": Json::string(key),
+              "tracked": Json::boolean(self.selectors.contains(key)),
+              "utf16_units": Json::number(
+                self.last_slices[key].length().to_double(),
+              ),
+            })
+          }),
+        ),
+      })
+    }
+    "slice" | "slice_page" => {
+      guard obj.get("key") is Some(String(key)) else {
+        return err_json("missing slice key")
+      }
+      if obj.get("if_rev") is Some(expected) && expected != Json(self.rev) {
+        return err_json("stale or invalid core revision")
+      }
+      let bounds = if cmd == "slice_page" {
+        match page_bounds(obj) {
+          Err(message) => return err_json(message)
+          Ok(pair) => Some(pair)
+        }
+      } else {
+        None
+      }
+      let path = match obj.get("path") {
+        Some(String(s)) => s
+        None => ""
+        _ => return err_json("slice path must be a string")
+      }
+      if bounds is Some((offset, limit)) &&
+        (path == "" || path == "$") &&
+        self.slice_state.get(key) is Some(slice) &&
+        slice.source is Some(_) {
+        let generation = match obj.get("generation") {
+          None => None
+          Some(Number(n, ..)) if positive_int32(n) => Some(n.to_int())
+          _ => return err_json("invalid row generation")
+        }
+        return match self.read_rows(key, offset~, limit~, generation?) {
+          Ok(page) => page.to_json_value().stringify()
+          Err(msg) => err_json(msg)
+        }
+      }
+      if obj.contains("generation") {
+        return err_json("expected a row source")
+      }
+      let value = if self.page_cache is Some((name, field, array)) &&
+        name == key &&
+        path == field {
+        Some(Json::array(array))
+      } else {
+        match self.last_slices.get(key) {
+          None => None
+          Some(encoded) => {
+            let root = @json.parse(encoded) catch {
+              _ => return err_json("invalid cached slice")
+            }
+            json_path(root, path)
+          }
+        }
+      }
+      if bounds is Some((offset, limit)) {
+        guard value is Some(Array(items)) else {
+          return err_json("slice path must resolve to an array")
+        }
+        let total = items.length()
+        let start = offset.min(total)
+        let end = start + limit.min(total - start)
+        self.page_cache = if end < total {
+          Some((key, path, items))
+        } else {
+          None
+        }
+        return ok_json({
+          "rev": Json(self.rev),
+          "offset": Json(offset),
+          "total": Json(total),
+          "items": Json::array(items[start:end].to_owned()),
+          "next_offset": if end < total {
+            Json(end)
+          } else {
+            Json::null()
+          },
+        })
+      }
+      ok_json({
+        "rev": Json::number(self.rev.to_double()),
+        "found": Json::boolean(value is Some(_)),
+        "value": value.unwrap_or(Json::null()),
+      })
+    }
     "view_model_diff" => {
       let changes : Array[Json] = []
       match self.last_diff_vm {
@@ -307,17 +498,17 @@ pub fn[Model, Event] Core::debug_command(
       }
     "resolve" =>
       match obj.get("id") {
-        Some(Number(id_num, ..)) => {
+        Some(Number(id_num, ..)) if positive_int32(id_num) => {
           let result_val = obj.get("result").unwrap_or(Json::null())
           let step = self.resolve_json_value(id_num.to_int(), result_val)
           ok_json({ "step": step.to_json_value() })
         }
-        _ => err_json("missing numeric effect id")
+        _ => err_json("effect id must be a positive Int32")
       }
     "set_env" =>
       match obj.get("env") {
         Some(env_val) => {
-          let step = self.set_env_json(env_val.stringify())
+          let step = self.apply_env_json(env_val)
           ok_json({ "step": step.to_json_value() })
         }
         None => err_json("missing env")
@@ -355,6 +546,8 @@ pub fn[Model, Event] Core::debug_command(
     "env" => ok_json({ "env": self.env.to_json_value() })
     "stats" =>
       ok_json({
+        "slice_hits": Json::number(self.slice_hits.to_double()),
+        "slice_misses": Json::number(self.slice_misses.to_double()),
         "rev": Json::number(self.rev.to_double()),
         "dispatches": Json::number(self.dispatch_count.to_double()),
         "resolves": Json::number(self.resolve_count.to_double()),
@@ -373,6 +566,7 @@ pub fn[Model, Event] Core::debug_command(
         self.resolve_count == 0 &&
         self.env == Environment::default()
       self.trace_checkpoint = Some(self.capture_checkpoint())
+      self.trace_outcome = None
       ok_json({
         "tracing": Json::boolean(true),
         "start_rev": Json::number(self.rev.to_double()),
@@ -380,6 +574,9 @@ pub fn[Model, Event] Core::debug_command(
       })
     }
     "trace_stop" => {
+      if self.tracing {
+        self.trace_outcome = Some(self.observable_state())
+      }
       self.tracing = false
       ok_json({
         "tracing": Json::boolean(false),
@@ -387,7 +584,21 @@ pub fn[Model, Event] Core::debug_command(
       })
     }
     "trace_export" => {
+      for entry in self.trace {
+        match entry.kind {
+          TraceTyped(_) | TraceBatch(_) =>
+            return err_json(
+              "typed event at seq \{entry.seq} is local only; use dispatch_json for export",
+            )
+          _ => ()
+        }
+      }
       let entries = self.trace.map(fn(e) { e.to_json_value() })
+      if self.trace_checkpoint is Some(cp) &&
+        !cp.started &&
+        entries is [Object(first), ..] {
+        first["cold_start"] = true
+      }
       ok_json({
         "entries": Json::array(entries),
         "start_rev": Json::number(self.trace_start_rev.to_double()),
@@ -397,11 +608,12 @@ pub fn[Model, Event] Core::debug_command(
     "trace_replay" =>
       match obj.get("entries") {
         Some(Array(arr)) => self.replay_entries(arr, use_checkpoint=false)
-        _ =>
+        None =>
           self.replay_entries(
             self.trace.map(fn(e) { e.to_json_value() }),
             use_checkpoint=true,
           )
+        Some(_) => err_json("entries must be an array")
       }
     other => err_json("unknown cmd: " + other)
   }

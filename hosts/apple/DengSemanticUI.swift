@@ -1,9 +1,92 @@
 import Foundation
 import SwiftUI
+import Combine
 
-enum DengUiText: Codable, Equatable, Sendable {
+#if (DENGUI_IOS_CAPTURE && targetEnvironment(simulator)) || (DENGUI_SEMANTIC_PROBE && os(macOS))
+// Read the active host state too. A local sheet can be opened or
+// dismissed without sending any event through the application core.
+struct DengCapturePresentation: Equatable {
+  let sheet: String?
+  let split: Bool
+  let locale: String
+  let rtl: Bool
+  let fontScale: CGFloat
+  let reduceMotion: Bool
+}
+@MainActor let dengCapturePresentation = CurrentValueSubject<DengCapturePresentation, Never>(
+  DengCapturePresentation(sheet: nil, split: false, locale: "", rtl: false, fontScale: 1, reduceMotion: false)
+)
+
+extension View {
+  // Only the temporary capture root sees these overrides.
+  func dengCapturePreferences(_ tag: String, rtl: Bool, reduceMotion: Bool) -> some View {
+    transformEnvironment(\.locale) { if !tag.isEmpty { $0 = Locale(identifier: tag) } }
+      .transformEnvironment(\.layoutDirection) {
+        if rtl || !tag.isEmpty { $0 = rtl ? .rightToLeft : .leftToRight }
+      }
+      .environment(\.dengCaptureReduceMotion, reduceMotion)
+  }
+}
+#endif
+
+#if DENGUI_IOS_CAPTURE && targetEnvironment(simulator)
+// Keep test-only counters out of production event handling.
+@MainActor let dengCapturedActions = CurrentValueSubject<Int, Never>(0)
+#endif
+
+#if DENGUI_SEMANTIC_PROBE
+// Optional test instrumentation. The host can inspect render work without
+// adding test callbacks to its screen or exposing a debug server.
+@MainActor
+enum DengSemanticProbe {
+  static var rowBodies: [String: Int] = [:]
+  static var transitions: [String: Bool] = [:]
+  static var pageReads = 0
+  static var actionRequests = 0
+  static weak var lastSource: SliceBox<DengRowDescriptor>?
+}
+
+#if os(macOS)
+struct DengSheetFrame: NSViewRepresentable {
+  final class Marker: NSView {
+    var sheetID = ""
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  }
+  let id: String
+  func makeNSView(context: Context) -> Marker { Marker() }
+  func updateNSView(_ view: Marker, context: Context) { view.sheetID = id }
+}
+
+struct DengControlFrame: NSViewRepresentable {
+  final class Marker: NSView {
+    var controlID = ""
+    var enabled = true
+    var takesTap = true
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  }
+  let id: String
+  let disabled: Bool
+  let takesTap: Bool
+  func makeNSView(context: Context) -> Marker { Marker() }
+  func updateNSView(_ view: Marker, context: Context) {
+    view.controlID = id
+    view.enabled = !disabled && context.environment.isEnabled
+    view.takesTap = takesTap
+  }
+}
+#endif
+#endif
+
+enum DengUiText: Codable, Hashable, Sendable {
   case literal(String)
   case key(String, [String: String])
+
+  var isBlank: Bool {
+    switch self {
+    case .literal(let value), .key(let value, _):
+      return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+  }
 
   private enum CodingKeys: String, CodingKey {
     case kind, text, key, args
@@ -53,7 +136,15 @@ enum DengUiTone: String, Codable, Equatable, Sendable {
   case positive
   case warning
 
-  var color: Color {
+  func color(in palette: DengUiPalette?) -> Color {
+    if let palette {
+      switch self {
+      case .default: return Color(rgb: palette.ink)
+      case .secondary: return Color(rgb: palette.muted)
+      case .accent, .positive: return Color(rgb: palette.accent)
+      case .destructive, .warning: break
+      }
+    }
     switch self {
     case .default: return .primary
     case .secondary: return .secondary
@@ -80,6 +171,14 @@ enum DengUiIcon: String, Codable, Equatable, Sendable {
   case warning
   case shield
   case clock
+  case home
+  case bookmark
+  case settings
+  case heart
+  case plus
+  case trash
+  case calendar
+  case mail
 
   var sfSymbolName: String {
     switch self {
@@ -97,6 +196,14 @@ enum DengUiIcon: String, Codable, Equatable, Sendable {
     case .warning: return "exclamationmark.triangle"
     case .shield: return "shield.fill"
     case .clock: return "clock"
+    case .home: return "house"
+    case .bookmark: return "bookmark"
+    case .settings: return "gearshape"
+    case .heart: return "heart"
+    case .plus: return "plus"
+    case .trash: return "trash"
+    case .calendar: return "calendar"
+    case .mail: return "envelope"
     }
   }
 }
@@ -273,15 +380,33 @@ enum DengUiItem: Codable, Equatable, Sendable {
     disabled: Bool,
     action: DengUiAction
   )
+  case textField(id: String, title: DengUiText, value: String, placeholder: DengUiText?, disabled: Bool,
+                 minLines: Int = 1, maxLines: Int = 1)
   case toggle(id: String, title: DengUiText, subtitle: DengUiText?, checked: Bool, action: DengUiAction)
   case picker(id: String, title: DengUiText, style: DengUiPickerStyle, selected: String, options: [DengUiOption])
   case banner(DengUiBanner)
+  case graphic(DengUiGraphic)
   case metricStrip(id: String, items: [DengUiMetric])
+  case progress(id: String, title: DengUiText, label: DengUiText, completed: Int32?, total: Int32)
   case button(DengUiButton)
   case emptyState(id: String, title: DengUiText, body: DengUiText, icon: DengUiIcon?, action: DengUiButton?)
   case divider
 
+  func edit(_ text: String) -> DengUiAction? {
+    guard case .textField(let id, _, _, _, false, _, let maxLines) = self else { return nil }
+    let multiline = maxLines > 1
+    let value = multiline
+      ? text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+      : text.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+    let edit: JSONValue = .object(["id": .string(id), "value": .string(value)])
+    let marker = multiline ? "$dengui_text_area" : "$dengui_text"
+    return DengUiAction(eventJson: .object([marker: edit]), openSheet: nil, dismissSheet: false, confirm: nil)
+  }
+
   private enum CodingKeys: String, CodingKey {
+    case placeholder
+    case minLines = "min_lines", maxLines = "max_lines"
+    case completed, total, label, graphic
     case kind, hero, id, title, subtitle, value, icon, tone, accessory, disabled, action, checked, style, selected, options, banner, items, button, body
     case avatarSeed = "avatar_seed"
   }
@@ -291,10 +416,14 @@ enum DengUiItem: Codable, Equatable, Sendable {
     case .hero(let h): return "hero_\(h.id)"
     case .row(let id, _, _, _, _, _, _): return "row_\(id)"
     case .actionRow(let id, _, _, _, _, _, _, _, _, _): return "arow_\(id)"
+    case .textField(let id, _, _, _, _, _, let maxLines):
+      return maxLines > 1 ? "text_area_\(id)" : "text_field_\(id)"
     case .toggle(let id, _, _, _, _): return "toggle_\(id)"
     case .picker(let id, _, _, _, _): return "picker_\(id)"
     case .banner(let b): return "banner_\(b.id)"
+    case .graphic(let g): return "graphic_\(g.id)"
     case .metricStrip(let id, _): return "metrics_\(id)"
+    case .progress(let id, _, _, _, _): return "progress_\(id)"
     case .button(let b): return "btn_\(b.id)"
     case .emptyState(let id, _, _, _, _): return "empty_\(id)"
     case .divider: return "divider"
@@ -330,6 +459,23 @@ enum DengUiItem: Codable, Equatable, Sendable {
         disabled: try c.decodeIfPresent(Bool.self, forKey: .disabled) ?? false,
         action: try c.decode(DengUiAction.self, forKey: .action)
       )
+    case "text_field", "text_area":
+      let multiline = kind == "text_area"
+      let minLines = multiline ? try c.decode(Int.self, forKey: .minLines) : 1
+      let maxLines = multiline ? try c.decode(Int.self, forKey: .maxLines) : 1
+      let value = try c.decode(String.self, forKey: .value)
+      guard !multiline || (minLines >= 1 && maxLines >= minLines && (2...64).contains(maxLines)
+          && !value.utf8.contains(13)) else {
+        throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Invalid text area")
+      }
+      self = .textField(
+        id: try c.decode(String.self, forKey: .id),
+        title: try c.decode(DengUiText.self, forKey: .title),
+        value: value,
+        placeholder: try c.decodeIfPresent(DengUiText.self, forKey: .placeholder),
+        disabled: try c.decode(Bool.self, forKey: .disabled),
+        minLines: minLines, maxLines: maxLines
+      )
     case "toggle":
       self = .toggle(
         id: try c.decode(String.self, forKey: .id),
@@ -348,6 +494,21 @@ enum DengUiItem: Codable, Equatable, Sendable {
       )
     case "banner":
       self = .banner(try c.decode(DengUiBanner.self, forKey: .banner))
+    case "graphic":
+      let graphic = try c.decode(DengUiGraphic.self, forKey: .graphic)
+      guard graphic.valid else {
+        throw DecodingError.dataCorruptedError(forKey: .graphic, in: c, debugDescription: "Invalid graphic")
+      }
+      self = .graphic(graphic)
+    case "progress":
+      let id = try c.decode(String.self, forKey: .id)
+      let completed = try c.decode(Int32?.self, forKey: .completed)
+      let total = try c.decode(Int32.self, forKey: .total)
+      guard !id.isEmpty, total > 0, (completed ?? 0) >= 0, (completed ?? 0) <= total else {
+        throw DecodingError.dataCorruptedError(forKey: .completed, in: c, debugDescription: "Invalid progress")
+      }
+      self = .progress(id: id, title: try c.decode(DengUiText.self, forKey: .title),
+                       label: try c.decode(DengUiText.self, forKey: .label), completed: completed, total: total)
     case "metric_strip":
       self = .metricStrip(
         id: try c.decode(String.self, forKey: .id),
@@ -397,6 +558,17 @@ enum DengUiItem: Codable, Equatable, Sendable {
       try c.encode(accessory, forKey: .accessory)
       try c.encode(disabled, forKey: .disabled)
       try c.encode(action, forKey: .action)
+    case .textField(let id, let title, let value, let placeholder, let disabled, let minLines, let maxLines):
+      try c.encode(maxLines > 1 ? "text_area" : "text_field", forKey: .kind)
+      if maxLines > 1 {
+        try c.encode(minLines, forKey: .minLines)
+        try c.encode(maxLines, forKey: .maxLines)
+      }
+      try c.encode(id, forKey: .id)
+      try c.encode(title, forKey: .title)
+      try c.encode(value, forKey: .value)
+      try c.encodeIfPresent(placeholder, forKey: .placeholder)
+      try c.encode(disabled, forKey: .disabled)
     case .toggle(let id, let title, let subtitle, let checked, let action):
       try c.encode("toggle", forKey: .kind)
       try c.encode(id, forKey: .id)
@@ -414,6 +586,16 @@ enum DengUiItem: Codable, Equatable, Sendable {
     case .banner(let b):
       try c.encode("banner", forKey: .kind)
       try c.encode(b, forKey: .banner)
+    case .graphic(let g):
+      try c.encode("graphic", forKey: .kind)
+      try c.encode(g, forKey: .graphic)
+    case .progress(let id, let title, let label, let completed, let total):
+      try c.encode("progress", forKey: .kind)
+      try c.encode(id, forKey: .id)
+      try c.encode(title, forKey: .title)
+      try c.encode(label, forKey: .label)
+      try c.encode(completed, forKey: .completed)
+      try c.encode(total, forKey: .total)
     case .metricStrip(let id, let items):
       try c.encode("metric_strip", forKey: .kind)
       try c.encode(id, forKey: .id)
@@ -439,6 +621,13 @@ struct DengUiSection: Codable, Equatable, Sendable, Identifiable {
   let header: DengUiText?
   let footer: DengUiText?
   let items: [DengUiItem]
+
+  var rows: [(key: String, offset: Int, item: DengUiItem)] {
+    items.enumerated().map { index, item in
+      if case .divider = item { return ("divider_\(index)", index, item) }
+      return (item.listIdentity, index, item)
+    }
+  }
 }
 
 struct DengUiSheet: Codable, Equatable, Sendable, Identifiable {
@@ -447,15 +636,246 @@ struct DengUiSheet: Codable, Equatable, Sendable, Identifiable {
   let sections: [DengUiSection]
 }
 
+struct DengUiPresentation: Codable, Equatable, Sendable {
+  let id: String
+  let onDismiss: JSONValue
+  var split: Bool? = nil
+
+  private enum CodingKeys: String, CodingKey {
+    case id, split
+    case onDismiss = "on_dismiss"
+  }
+}
+
+struct DengUiPalette: Codable, Equatable, Sendable {
+  let page, surface, ink, muted, accent, hero, on_hero, highlight: Int
+}
+
+struct DengUiStyle: Codable, Equatable, Sendable {
+  let light, dark: DengUiPalette
+  let inset, gap, radius, min_column, max_width, motion_ms: Int
+  let serif, rings: Bool
+
+  func columns(width: CGFloat, scale: CGFloat, group: DengUiGroup? = nil) -> Int {
+    let available = min(width, CGFloat(max_width)) - 2 * CGFloat(inset)
+    let minimum = CGFloat(group?.min_column ?? min_column) * max(1, scale)
+    let limit = min(group?.columns ?? 2, group?.count ?? 2)
+    guard limit > 1 else { return 1 }
+    for n in stride(from: limit, through: 2, by: -1) {
+      if available >= CGFloat(n) * minimum + CGFloat(n - 1) * CGFloat(gap) { return n }
+    }
+    return 1
+  }
+}
+
+struct DengUiMotion: Codable, Equatable, Sendable {
+  enum Curve: String, Codable, Sendable { case Linear, EaseOut, EaseInOut }
+  let ms: Int
+  let curve: Curve
+  let fade: Bool
+  let rise, scale: Int
+
+  var timing: UnitCurve {
+    switch curve {
+    case .Linear: return .linear
+    case .EaseOut: return .bezier(startControlPoint: .zero, endControlPoint: UnitPoint(x: 0.58, y: 1))
+    case .EaseInOut: return .bezier(startControlPoint: UnitPoint(x: 0.42, y: 0), endControlPoint: UnitPoint(x: 0.58, y: 1))
+    }
+  }
+
+  func shouldReveal(after interval: Double?) -> Bool {
+    ms > 0 && (fade || rise != 0 || scale != 100) && (interval ?? .infinity) >= Double(ms)
+  }
+
+  func transform(_ progress: Double) -> (opacity: Double, y: CGFloat, scale: CGFloat) {
+    (fade ? progress : 1, CGFloat(rise) * (1 - progress),
+     1 + (CGFloat(scale) / 100 - 1) * (1 - progress))
+  }
+
+  var animation: Animation? {
+    guard ms > 0 else { return nil }
+    let duration = Double(ms) / 1000
+    switch curve {
+    case .Linear: return .linear(duration: duration)
+    case .EaseOut: return .timingCurve(0, 0, 0.58, 1, duration: duration)
+    case .EaseInOut: return .timingCurve(0.42, 0, 0.58, 1, duration: duration)
+    }
+  }
+
+  var effect: AnyTransition {
+    guard ms > 0 else { return .identity }
+    var effect: AnyTransition = fade ? .opacity : .identity
+    if rise != 0 { effect = effect.combined(with: .offset(y: CGFloat(rise))) }
+    if scale != 100 { effect = effect.combined(with: .scale(scale: CGFloat(scale) / 100)) }
+    return effect
+  }
+}
+
+// A section can receive a new ordering before its previous insertions and
+// removals have finished. Only a change of identity starts this clock.
+final class DengRowChanges {
+  private var previous: [String]?
+  private var changedAt: Double?
+  private var reveal = false
+
+  func shouldAnimate(_ ids: [String], motion: DengUiMotion?, now: Double) -> Bool {
+    guard let motion else {
+      previous = nil
+      changedAt = nil
+      reveal = false
+      return false
+    }
+    if previous != ids {
+      reveal = motion.shouldReveal(after: changedAt.map { now - $0 })
+      previous = ids
+      changedAt = now
+    }
+    return reveal
+  }
+}
+
+private struct DengRowMotion: ViewModifier {
+  let ids: [String]
+  let motion: DengUiMotion?
+  @State private var changes = DengRowChanges()
+
+  func body(content: Content) -> some View {
+    content.transaction(value: ids) { transaction in
+      let now = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
+      let animate = changes.shouldAnimate(ids, motion: motion, now: now)
+      if !transaction.disablesAnimations {
+        transaction.animation = animate ? motion?.animation : nil
+      }
+      #if DENGUI_SEMANTIC_PROBE
+      if let first = ids.first {
+        DengSemanticProbe.transitions[first] = transaction.animation != nil
+      }
+      #endif
+    }
+  }
+}
+
+private struct DengValueText: View {
+  let value: String
+  let motion: DengUiMotion?
+
+  var body: some View {
+    Text(value).modifier(DengValueReveal(value: value, motion: motion))
+  }
+}
+
+// Text and drawings use the same reveal and interruption policy. The
+// accessible element keeps its identity while the presentation changes.
+struct DengValueReveal<Value: Equatable & Sendable>: ViewModifier {
+  let value: Value
+  let motion: DengUiMotion?
+  @State private var changedAt: Double?
+  @State private var trigger = 0
+  @State private var interrupted = false
+
+  func body(content: Content) -> some View {
+    if let motion, motion.shouldReveal(after: nil) {
+      let snap = interrupted
+      content
+        .keyframeAnimator(initialValue: 1.0, trigger: trigger) { content, progress in
+          let frame = motion.transform(snap ? 1 : progress)
+          content.opacity(frame.opacity).scaleEffect(frame.scale).offset(y: frame.y)
+        } keyframes: { _ in
+          MoveKeyframe(0.0)
+          LinearKeyframe(1.0, duration: Double(motion.ms) / 1000, timingCurve: motion.timing)
+        }
+        .transaction { $0.animation = nil }
+        .onChange(of: value) {
+          let now = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
+          interrupted = !motion.shouldReveal(after: changedAt.map { now - $0 })
+          changedAt = now
+          if !interrupted { trigger &+= 1 }
+        }
+    } else {
+      content
+    }
+  }
+}
+
+struct DengUiGroup: Codable, Equatable, Sendable {
+  let count, columns, min_column: Int
+  let motion: DengUiMotion
+
+  var valid: Bool {
+    count > 0 && (1...12).contains(columns) && (120...2048).contains(min_column)
+      && (0...1000).contains(motion.ms) && (-128...128).contains(motion.rise)
+      && (50...150).contains(motion.scale)
+  }
+}
+
+struct DengUiSectionGroup: Identifiable {
+  let id: String
+  let sections: ArraySlice<DengUiSection>
+  let columns: Int
+  let motion: DengUiMotion?
+}
+
+extension Color {
+  init(rgb: Int) {
+    self.init(.sRGB, red: Double(rgb >> 16 & 255) / 255,
+              green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
+  }
+}
+
+struct DengUiNavigation: Codable, Equatable, Sendable {
+  let section, selected: String
+  let railWidth: Int
+
+  private enum CodingKeys: String, CodingKey {
+    case section, selected
+    case railWidth = "rail_width"
+  }
+}
+
+struct DengUiDestinations {
+  let spec: DengUiNavigation
+  let title: DengUiText
+  let buttons: [DengUiButton]
+  var rail: Bool { spec.railWidth > 0 }
+}
+
+struct DengUiLabels: Codable, Equatable, Sendable {
+  let done: String
+  let cancel: String
+  let retry: String
+}
+
+private struct DengLabelsKey: EnvironmentKey {
+  static let defaultValue: DengUiLabels? = nil
+}
+
+private extension EnvironmentValues {
+  var dengLabels: DengUiLabels? {
+    get { self[DengLabelsKey.self] }
+    set { self[DengLabelsKey.self] = newValue }
+  }
+}
+
 struct DengUiScreen: Codable, Equatable, Sendable, Identifiable {
   let id: String
   let title: DengUiText
   let titleMode: DengUiTitleMode
   let sections: [DengUiSection]
   let sheets: [DengUiSheet]
+  var style: DengUiStyle? = nil
+  var layout: [DengUiGroup]? = nil
+  var sheetRows: [String: String]? = nil
+  var rowSource: String? = nil
+  var selectedRow: String? = nil
+  var presentation: DengUiPresentation? = nil
+  var navigation: DengUiNavigation? = nil
+  var labels: DengUiLabels? = nil
 
   private enum CodingKeys: String, CodingKey {
-    case id, title, sections, sheets
+    case id, title, sections, sheets, style, layout, presentation, navigation, labels
+    case sheetRows = "sheet_rows"
+    case rowSource = "row_source"
+    case selectedRow = "selected_row"
     case titleMode = "title_mode"
   }
 
@@ -466,9 +886,378 @@ struct DengUiScreen: Codable, Equatable, Sendable, Identifiable {
     sections: [],
     sheets: []
   )
+
+  var requestedSheet: String? {
+    guard let p = presentation, !p.id.isEmpty, sheets.contains(where: { $0.id == p.id }),
+          case .object(let payload) = p.onDismiss, payload.count == 1, payload["event"] != nil
+    else { return nil }
+    return p.id
+  }
+
+  var inlineDetail: String? {
+    style != nil && presentation?.split == true ? requestedSheet : nil
+  }
+
+  func dismissalEvent(for id: String) -> String? {
+    guard id == requestedSheet, let p = presentation,
+          let data = try? JSONEncoder().encode(p.onDismiss) else { return nil }
+    return String(data: data, encoding: .utf8)
+  }
+
+  // Adopt the first group only if it is a complete navigation section.
+  // Otherwise keep rendering the original controls, once, as normal cards.
+  var destinations: DengUiDestinations? {
+    guard let nav = navigation, style != nil, let group = layout?.first,
+          group.count == 1, group.columns == 1, group.valid,
+          let section = sections.first, nav.section == section.id, let title = section.header,
+          section.footer == nil, section.items.count >= 2,
+          nav.railWidth == 0 || (208...320).contains(nav.railWidth) else { return nil }
+    var buttons = [DengUiButton]()
+    var ids = Set<String>()
+    for item in section.items {
+      guard case .button(let b) = item, !b.id.isEmpty, ids.insert(b.id).inserted,
+            b.role != .destructive else { return nil }
+      buttons.append(b)
+    }
+    guard buttons.contains(where: { $0.id == nav.selected && !$0.disabled }) else { return nil }
+    return DengUiDestinations(spec: nav, title: title, buttons: buttons)
+  }
+
+  func groups(width: CGFloat, scale: CGFloat, reduceMotion: Bool) -> [DengUiSectionGroup] {
+    guard let style, !sections.isEmpty else { return [] }
+    let first = destinations == nil ? 0 : 1
+    guard sections.count > first else { return [] }
+    let animated = !reduceMotion && style.motion_ms > 0
+    func fallback() -> [DengUiSectionGroup] {
+      let motion = DengUiMotion(ms: style.motion_ms, curve: .EaseOut, fade: true, rise: 0, scale: 100)
+      return [DengUiSectionGroup(id: sections[first].id, sections: sections[first...],
+        columns: min(sections.count - first, style.columns(width: width, scale: scale)),
+        motion: animated ? motion : nil)]
+    }
+    guard let layout else { return fallback() }
+    var groups = [DengUiSectionGroup]()
+    var start = first
+    for group in layout.dropFirst(first) {
+      guard group.valid, group.count <= sections.count - start else { return fallback() }
+      let end = start + group.count
+      groups.append(DengUiSectionGroup(id: sections[start].id, sections: sections[start..<end],
+        columns: style.columns(width: width, scale: scale, group: group),
+        motion: animated && group.motion.ms > 0 ? group.motion : nil))
+      start = end
+    }
+    return start == sections.count ? groups : fallback()
+  }
 }
 
 // MARK: - SwiftUI Renderers
+
+// Every control (including a picker option, toggle or retry) enters here.
+// Only the explicit confirm path can release a staged action.
+struct DengActionGate {
+  private(set) var pending: DengUiAction?
+  private(set) var row: DengPendingRow?
+
+  mutating func request(_ action: DengUiAction, row: DengPendingRow? = nil) -> DengUiAction? {
+    guard pending == nil else { return nil }
+    guard action.confirm != nil else { return action }
+    pending = action
+    self.row = row
+    return nil
+  }
+
+  @MainActor mutating func accept() -> DengUiAction? {
+    defer { cancel() }
+    if let row, let pending, !row.matches(pending) { return nil }
+    return pending
+  }
+
+  mutating func cancel() {
+    pending = nil
+    row = nil
+  }
+}
+
+struct DengPendingRow {
+  weak var rows: DengPagedSource?
+  let descriptor: DengRowDescriptor
+  let index: Int
+
+  @MainActor func matches(_ action: DengUiAction) -> Bool {
+    guard let rows,
+          case .actionRow(_, _, _, _, _, _, _, _, false, let current) =
+            rows.row(index, in: descriptor, fresh: true) else { return false }
+    return current == action && rows.isCurrent(descriptor)
+  }
+}
+
+struct DengRowDescriptor: Decodable, Equatable, Sendable {
+  let count: Int32
+  let generation: Int32
+}
+
+@MainActor
+protocol DengRowProvider: AnyObject {
+  func descriptor(_ key: String) -> SliceBox<DengRowDescriptor>
+  func readRows(_ key: String, offset: Int, limit: Int, generation: Int) -> Data?
+}
+
+extension DengCore: DengRowProvider {
+  func descriptor(_ key: String) -> SliceBox<DengRowDescriptor> {
+    slice(key, initial: DengRowDescriptor(count: 0, generation: 0))
+  }
+}
+
+// Bound retained data even if a user scrolls through every page.
+@MainActor
+final class DengRowCache {
+  private let key: String
+  init(key: String) { self.key = key }
+
+  // Paged controls may only dispatch the reference for their own slot.
+  private func accepts(_ item: DengUiItem, index: Int, generation: Int32) -> Bool {
+    switch item {
+    case .row(let id, _, _, _, _, _, _): return !id.isEmpty
+    case .actionRow(let id, _, _, _, _, _, let tone, _, _, let action):
+      if let cfg = action.confirm, cfg.title.isBlank || cfg.confirmLabel.isBlank { return false }
+      return !id.isEmpty && (tone != .destructive || action.confirm?.destructive == true) &&
+        action.openSheet == nil && !action.dismissSheet &&
+        action.eventJson == .object(["$dengui_row": .object([
+          "key": .string(key), "index": .number(Double(index)),
+          "generation": .number(Double(generation)), "id": .string(id)
+        ])])
+    default: return false
+    }
+  }
+
+  private struct Reply: Decodable {
+    let ok: Bool
+    let total, generation: Int32
+    let offset: Int
+    let items: [DengUiItem]
+  }
+  private var descriptor: DengRowDescriptor?
+  private var pages: [(offset: Int, rows: [DengUiItem])] = []
+
+  func row(_ index: Int, in source: DengRowDescriptor, fresh: Bool = false,
+           load: (Int, Int, Int) -> Data?) -> DengUiItem? {
+    guard source.generation > 0, index >= 0, index < Int(source.count) else { return nil }
+    if descriptor != source {
+      descriptor = source
+      pages.removeAll(keepingCapacity: true)
+    }
+    // A confirmation must check exactly one current row, even on a cache hit.
+    let offset = fresh ? index : index / 16 * 16
+    if !fresh, let page = pages.first(where: { $0.offset == offset }) { return page.rows[index - offset] }
+    let size = fresh ? 1 : min(16, Int(source.count) - offset)
+    guard let data = load(offset, size, Int(source.generation)),
+          let page = try? JSONDecoder().decode(Reply.self, from: data),
+          page.ok, page.offset == offset, page.total == source.count,
+          page.generation == source.generation, page.items.count == size,
+          page.items.enumerated().allSatisfy({
+            accepts($0.element, index: offset + $0.offset, generation: source.generation)
+          }) else { return nil }
+    if fresh { return page.items[0] }
+    if pages.count == 4 { pages.removeFirst() }
+    pages.append((offset, page.items))
+    return page.items[index - offset]
+  }
+}
+
+private struct DengRowRequest: Equatable {
+  let key: String
+  let owner: String
+  let provider: ObjectIdentifier
+}
+
+// A dismissed native List can retain cells, including their captured view
+// state. Keep the subscription and cached pages outside those cells so that
+// the presenter can release both as soon as the sheet stops being current.
+@MainActor
+final class DengPagedSource: ObservableObject {
+  @Published private(set) var descriptor = DengRowDescriptor(count: 0, generation: 0)
+  private var subscription: AnyCancellable?
+  private var box: SliceBox<DengRowDescriptor>?
+  private var cache: DengRowCache?
+  private let key: String
+  private weak var provider: (any DengRowProvider)?
+
+  init(key: String, provider: any DengRowProvider) {
+    self.key = key
+    self.provider = provider
+    cache = DengRowCache(key: key)
+    let box = provider.descriptor(key)
+    #if DENGUI_SEMANTIC_PROBE
+    DengSemanticProbe.lastSource = box
+    #endif
+    self.box = box
+    subscription = box.$value.sink { [weak self] next in self?.descriptor = next }
+  }
+
+  func close() {
+    subscription?.cancel()
+    subscription = nil
+    box = nil
+    cache = nil
+  }
+
+  func isCurrent(_ source: DengRowDescriptor) -> Bool {
+    box?.value == source && descriptor == source
+  }
+
+  func row(_ index: Int, in source: DengRowDescriptor, fresh: Bool = false) -> DengUiItem? {
+    guard isCurrent(source), let provider else { return nil }
+    return cache?.row(index, in: source, fresh: fresh) { offset, limit, generation in
+      #if DENGUI_SEMANTIC_PROBE
+      DengSemanticProbe.pageReads += 1
+      #endif
+      return provider.readRows(key, offset: offset, limit: limit, generation: generation)
+    }
+  }
+}
+
+private struct DengPagedRows: View {
+  @ObservedObject var rows: DengPagedSource
+  let palette: DengUiPalette?
+  let resolveText: (String, [String: String]) -> String
+  let avatarView: ((String, DengUiIcon?) -> AnyView)?
+  let onTrigger: (DengUiAction, DengPendingRow) -> Void
+  let onChangeSource: () -> Void
+  var cardRadius: CGFloat? = nil
+  var selectedRow: String? = nil
+
+  var body: some View {
+    let source = rows.descriptor
+    ForEach(0..<max(0, Int(source.count)), id: \.self) { index in
+      // A concrete container gives List a fixed one-view count. With a
+      // conditional at the root SwiftUI evaluates every row to count it.
+      HStack {
+        DengDeferredRow(resolveText: resolveText, avatarView: avatarView, palette: palette,
+          cardRadius: cardRadius, selectedRow: selectedRow,
+          onTrigger: { action in
+            if rows.isCurrent(source) {
+              onTrigger(action, DengPendingRow(rows: rows, descriptor: source, index: index))
+            }
+          }) {
+          rows.row(index, in: source)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background {
+        if let cardRadius, let palette {
+          RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+            .fill(Color(rgb: palette.surface))
+        }
+      }
+    }
+    .onChange(of: source) { _, _ in onChangeSource() }
+  }
+}
+
+// Keep the ForEach body a single view. List can enumerate identities without
+// evaluating the row loader for offscreen cells.
+private struct DengDeferredRow: View {
+  let resolveText: (String, [String: String]) -> String
+  let avatarView: ((String, DengUiIcon?) -> AnyView)?
+  let palette: DengUiPalette?
+  let cardRadius: CGFloat?
+  let selectedRow: String?
+  let onTrigger: (DengUiAction) -> Void
+  let load: @MainActor () -> DengUiItem?
+
+  private func isSelected(_ item: DengUiItem) -> Bool {
+    guard let selectedRow else { return false }
+    switch item {
+    case .row(let id, _, _, _, _, _, _), .actionRow(let id, _, _, _, _, _, _, _, _, _):
+      return selectedRow == id
+    default: return false
+    }
+  }
+
+  var body: some View {
+    if let item = load() {
+      let selected = isSelected(item)
+      DengSemanticItemRow(item: item, resolveText: resolveText, avatarView: avatarView, onTrigger: onTrigger,
+                          palette: palette, isCard: cardRadius != nil)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .overlay {
+          if selected, let cardRadius, let palette {
+            let accent = Color(rgb: palette.accent)
+            RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+              .fill(accent.opacity(0.1))
+              .strokeBorder(accent, lineWidth: 2)
+              .allowsHitTesting(false)
+              .accessibilityHidden(true)
+          }
+        }
+    } else {
+      Text("—").foregroundStyle(.secondary)
+    }
+  }
+}
+
+/// The linked MoonBit application has one process-wide bridge. Keep a
+/// single host for all views that consume its semantic screen.
+@MainActor
+public final class DenguiApplication {
+  let core: DengCore<JSONValue>
+  let screen: SliceBox<DengUiScreen>
+
+  public init(slice: String = "main") {
+    let runtime = DengCore<JSONValue>(initial: .null)
+    core = runtime
+    screen = runtime.slice(slice, initial: DengUiScreen.empty)
+  }
+
+  /// Optional at app launch. Populate the first page before SwiftUI creates
+  /// the window. Calling this again or mounting the root is idempotent.
+  public func start() { core.start() }
+}
+
+/// A SwiftUI root for a semantic application. Native text input, sheets,
+/// paged rows and the live SwiftUI environment are bound automatically.
+@MainActor
+public struct DenguiView: View {
+  private let core: DengCore<JSONValue>
+  @ObservedObject private var screen: SliceBox<DengUiScreen>
+  private let resolveText: (String, [String: String]) -> String
+  private let initialSheetID: String?
+
+  public init(
+    _ app: DenguiApplication,
+    resolveText: ((String, [String: String]) -> String)? = nil
+  ) {
+    self.init(app, resolveText: resolveText, initialSheetID: nil)
+  }
+
+  init(
+    _ app: DenguiApplication,
+    resolveText: ((String, [String: String]) -> String)? = nil,
+    initialSheetID: String?
+  ) {
+    core = app.core
+    _screen = ObservedObject(wrappedValue: app.screen)
+    self.initialSheetID = initialSheetID
+    self.resolveText = resolveText ?? { key, _ in
+      switch key {
+      case "app.done": "Done"
+      case "app.retry": "Retry"
+      case "app.cancel": "Cancel"
+      default: key
+      }
+    }
+  }
+
+  public var body: some View {
+    DengSemanticScreenView(
+      screen: screen.value,
+      resolveText: resolveText,
+      dispatchJSON: core.dispatchJSON,
+      rowProvider: core,
+      initialSheetID: initialSheetID
+    )
+    .dengHost(core)
+  }
+}
 
 struct DengSemanticScreenView: View {
   let screen: DengUiScreen
@@ -476,17 +1265,32 @@ struct DengSemanticScreenView: View {
   let dispatchJSON: (String) -> Void
   var bottomContentInset: CGFloat = 0
   var avatarView: ((String, DengUiIcon?) -> AnyView)? = nil
+  var rowProvider: (any DengRowProvider)? = nil
+  var initialSheetID: String? = nil
 
   var body: some View {
-    NavigationStack {
-      DengSemanticListView(
-        screen: screen,
-        resolveText: resolveText,
-        dispatchJSON: dispatchJSON,
-        bottomContentInset: bottomContentInset,
-        avatarView: avatarView
-      )
+    // Styled pages lay out their own title. Native lists and modal sheets
+    // still need a navigation context for the platform title and toolbar.
+    if screen.style != nil {
+      content
+    } else if screen.id.isEmpty {
+      Color.clear
+    } else {
+      NavigationStack { content }
     }
+  }
+
+  private var content: some View {
+    DengSemanticListView(
+      screen: screen,
+      resolveText: resolveText,
+      dispatchJSON: dispatchJSON,
+      bottomContentInset: bottomContentInset,
+      avatarView: avatarView,
+      rowProvider: rowProvider,
+      activeSheetId: screen.requestedSheet ?? initialSheetID
+    )
+    .environment(\.dengLabels, screen.labels)
   }
 }
 
@@ -496,50 +1300,364 @@ struct DengSemanticListView: View {
   let dispatchJSON: (String) -> Void
   var bottomContentInset: CGFloat = 0
   var avatarView: ((String, DengUiIcon?) -> AnyView)? = nil
-  var onDismissSheet: (() -> Void)? = nil
+  var onDismissSheet: ((_ hasEvent: Bool) -> Void)? = nil
+  var onOpenSheet: ((String) -> Void)? = nil
+  var rowProvider: (any DengRowProvider)? = nil
+  var listRows: DengPagedSource? = nil
+  // A native modal supplies its own navigation bar. The content uses
+  // the same cards, list and palette as the inline detail.
+  var isModalSheet = false
 
-  @State private var activeSheetId: String?
+  @State var activeSheetId: String?
+  @State private var currentPresentation: DengUiPresentation?
+  @State private var presentedRows: DengPagedSource?
+  @State private var pageRows: DengPagedSource?
+  @State private var rowActions = DengRowActions()
+  @State private var gate = DengActionGate()
+  @State private var showingConfirmation = false
+  @Environment(\.dengLabels) private var labels
+  #if (DENGUI_IOS_CAPTURE && targetEnvironment(simulator)) || (DENGUI_SEMANTIC_PROBE && os(macOS))
+  @Environment(\.locale) private var captureLocale
+  @Environment(\.layoutDirection) private var captureDirection
+  #endif
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.dengReduceMotion) private var reduceMotion
+  @DengFontScale private var scale: CGFloat
 
   private var presentedSheet: DengUiSheet? {
     guard let sid = activeSheetId else { return nil }
     return screen.sheets.first(where: { $0.id == sid })
   }
 
+  private var split: Bool {
+    if let id = activeSheetId { return id == screen.inlineDetail }
+    return false
+  }
+
+  private func dismissSheet(_ id: String?, hasEvent: Bool = false) {
+    // A late binding write from a modal that moved inline isn't a user close.
+    guard let id, activeSheetId == id, currentPresentation == screen.presentation else { return }
+    // Clear first. A second binding write after a toolbar dismissal must
+    // not send a second event or clear a replacement detail.
+    activeSheetId = nil
+    if !hasEvent, let json = screen.dismissalEvent(for: id) { dispatchJSON(json) }
+  }
+
+  private var pageRequest: DengRowRequest? {
+    guard let key = screen.rowSource, !key.isEmpty, let rowProvider else { return nil }
+    return DengRowRequest(key: key, owner: screen.id, provider: ObjectIdentifier(rowProvider))
+  }
+
+  private var rowRequest: DengRowRequest? {
+    guard let sheet = presentedSheet, let key = screen.sheetRows?[sheet.id],
+          let rowProvider else { return nil }
+    return DengRowRequest(key: key, owner: sheet.id, provider: ObjectIdentifier(rowProvider))
+  }
+
+  // A compact native confirmation popover can omit the cancel button.
+  // Use an alert when the app supplies a meaningful alternative label.
+  private func confirmationPresented(alert: Bool) -> Binding<Bool> {
+    Binding(
+      get: {
+        guard showingConfirmation, let dialog = gate.pending?.confirm else { return false }
+        return (dialog.cancelLabel != nil || labels != nil) == alert
+      },
+      set: { if !$0 { showingConfirmation = false } }
+    )
+  }
+
+  @ViewBuilder private var confirmationButtons: some View {
+    if let staged = gate.pending, let cfg = staged.confirm {
+      Button(cfg.confirmLabel.resolve(resolveText), role: cfg.destructive ? .destructive : nil) {
+        guard gate.pending == staged else { return }
+        if let action = gate.accept() { execute(action) }
+      }
+      Button(cfg.cancelLabel?.resolve(resolveText) ?? labels?.cancel ?? resolveText("app.cancel", [:]), role: .cancel) {
+        if gate.pending == staged { gate.cancel() }
+      }
+    }
+  }
+
   var body: some View {
-    listBody
-      .navigationTitle(screen.title.resolve(resolveText))
-      #if os(iOS)
-      .navigationBarTitleDisplayMode(screen.titleMode == .large ? .large : .inline)
-      .listStyle(.insetGrouped)
+    Group {
+      if let style = screen.style {
+        let palette = scheme == .dark ? style.dark : style.light
+        styledBody(style, palette)
+          .foregroundStyle(Color(rgb: palette.ink))
+          .background(Color(rgb: palette.page).ignoresSafeArea())
+          .tint(Color(rgb: palette.accent))
+          #if os(iOS)
+          .toolbar(isModalSheet ? .visible : .hidden, for: .navigationBar)
+          #endif
+      } else {
+        listBody
+          .navigationTitle(screen.title.resolve(resolveText))
+          #if os(iOS)
+          .navigationBarTitleDisplayMode(screen.titleMode == .large ? .large : .inline)
+          .listStyle(.insetGrouped)
+          #endif
+      }
+    }
+      .onReceive(rowActions.events, perform: handleAction)
+      #if (DENGUI_IOS_CAPTURE && targetEnvironment(simulator)) || (DENGUI_SEMANTIC_PROBE && os(macOS))
+      .onChange(of: DengCapturePresentation(
+        sheet: presentedSheet?.id, split: split,
+        locale: captureLocale.identifier(.bcp47), rtl: captureDirection == .rightToLeft,
+        fontScale: scale, reduceMotion: reduceMotion
+      ), initial: true) { _, state in
+        if onDismissSheet == nil { dengCapturePresentation.send(state) }
+      }
       #endif
       .contentMargins(.bottom, bottomContentInset, for: .scrollContent)
+      .onChange(of: pageRequest, initial: true) { _, request in
+        pageRows?.close()
+        cancelRowConfirmation()
+        if let request, let rowProvider {
+          pageRows = DengPagedSource(key: request.key, provider: rowProvider)
+        } else {
+          pageRows = nil
+        }
+      }
+      .onChange(of: rowRequest, initial: true) { _, request in
+        presentedRows?.close()
+        if let request, let rowProvider {
+          presentedRows = DengPagedSource(key: request.key, provider: rowProvider)
+        } else {
+          presentedRows = nil
+        }
+      }
+      .onChange(of: screen) { previous, next in
+        showingConfirmation = false
+        gate.cancel()
+        if next.id != previous.id || next.presentation != previous.presentation {
+          activeSheetId = next.requestedSheet
+        } else if !next.sheets.contains(where: { $0.id == activeSheetId }) {
+          activeSheetId = nil
+        }
+      }
+      .onChange(of: screen.presentation, initial: true) { _, next in
+        currentPresentation = next
+      }
+      .onChange(of: showingConfirmation) { _, visible in
+        if !visible { gate.cancel() }
+      }
+      .onChange(of: listRows.map(ObjectIdentifier.init)) { _, _ in cancelRowConfirmation() }
+      .alert(
+        gate.pending?.confirm?.title.resolve(resolveText) ?? "",
+        isPresented: confirmationPresented(alert: true)
+      ) {
+        confirmationButtons
+      } message: {
+        if let body = gate.pending?.confirm?.body { Text(body.resolve(resolveText)) }
+      }
+      .confirmationDialog(
+        gate.pending?.confirm?.title.resolve(resolveText) ?? "",
+        isPresented: confirmationPresented(alert: false),
+        titleVisibility: .visible
+      ) {
+        confirmationButtons
+      } message: {
+        if let body = gate.pending?.confirm?.body { Text(body.resolve(resolveText)) }
+      }
       .sheet(item: Binding(
-        get: { presentedSheet },
-        set: { next in activeSheetId = next?.id }
+        get: { split ? nil : presentedSheet },
+        set: { [presented = activeSheetId] next in
+          guard !split, currentPresentation == screen.presentation else { return }
+          if let next { activeSheetId = next.id } else { dismissSheet(presented) }
+        }
       )) { sheet in
+        let palette = screen.style.map { scheme == .dark ? $0.dark : $0.light }
         NavigationStack {
-          DengSemanticListView(
-            screen: DengUiScreen(
-              id: sheet.id,
-              title: sheet.title,
-              titleMode: .inline,
-              sections: sheet.sections,
-              sheets: []
-            ),
-            resolveText: resolveText,
-            dispatchJSON: dispatchJSON,
-            avatarView: avatarView,
-            onDismissSheet: { activeSheetId = nil }
-          )
+          detailContent(sheet, inline: false)
+          .navigationTitle(sheet.title.resolve(resolveText))
+          #if os(iOS)
+          .navigationBarTitleDisplayMode(.inline)
+          #endif
           .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-              Button(resolveText("app.done", [:])) {
-                activeSheetId = nil
+              Button(labels?.done ?? resolveText("app.done", [:])) {
+                dismissSheet(sheet.id)
               }
+              #if os(macOS)
+              .keyboardShortcut(.cancelAction)
+              #endif
             }
           }
         }
+        #if os(macOS)
+        .frame(minWidth: 320, idealWidth: 440, minHeight: 340, idealHeight: 520)
+        #if DENGUI_SEMANTIC_PROBE
+        .background(DengSheetFrame(id: sheet.id).allowsHitTesting(false))
+        #endif
+        #endif
+        .tint(palette.map { Color(rgb: $0.accent) })
       }
+  }
+
+  @ViewBuilder
+  private func styledBody(_ style: DengUiStyle, _ palette: DengUiPalette) -> some View {
+    let panes = HStack(alignment: .top, spacing: CGFloat(style.gap)) {
+      cards(style, palette)
+      if split, let detail = presentedSheet {
+        detailContent(detail, inline: true)
+          .id(detail.id)
+      }
+    }
+    if let routes = screen.destinations {
+      let controls = DengNavigationView(
+        routes: routes, style: style, palette: palette, scale: scale,
+        resolveText: resolveText, onTrigger: handleAction
+      )
+      // The same page subtree stays mounted through bar/rail changes.
+      VStack(spacing: 0) {
+        HStack(spacing: 0) {
+          if routes.rail { controls }
+          panes.id(routes.spec.selected)
+        }
+        if !routes.rail { controls }
+      }
+    } else {
+      panes
+    }
+  }
+
+  private func detailContent(_ sheet: DengUiSheet, inline: Bool) -> DengSemanticListView {
+    DengSemanticListView(
+      screen: DengUiScreen(
+        id: sheet.id, title: sheet.title, titleMode: .inline,
+        sections: sheet.sections, sheets: [], style: screen.style
+      ),
+      resolveText: resolveText,
+      dispatchJSON: { value in
+        if activeSheetId == sheet.id && currentPresentation == screen.presentation {
+          dispatchJSON(value)
+        }
+      },
+      avatarView: avatarView,
+      onDismissSheet: { hasEvent in dismissSheet(sheet.id, hasEvent: hasEvent) },
+      onOpenSheet: { activeSheetId = $0 },
+      rowProvider: rowProvider,
+      listRows: presentedRows,
+      isModalSheet: !inline
+    )
+  }
+
+  private func cards(_ style: DengUiStyle, _ palette: DengUiPalette) -> some View {
+    let gap = CGFloat(style.gap)
+    return GeometryReader { proxy in
+      let groups = screen.groups(width: proxy.size.width, scale: scale, reduceMotion: reduceMotion)
+      ScrollView {
+        let header = VStack(alignment: .leading, spacing: gap) {
+          if !isModalSheet {
+            HStack {
+              Text(screen.title.resolve(resolveText))
+                .font(.system(screen.titleMode == .large ? .largeTitle : .title2,
+                              design: style.serif ? .serif : .default, weight: .medium))
+                .accessibilityAddTraits(.isHeader)
+              if let onDismissSheet {
+                Spacer()
+                Button(labels?.done ?? resolveText("app.done", [:])) { onDismissSheet(false) }
+                  .buttonStyle(.bordered)
+                  #if os(macOS)
+                  .keyboardShortcut(.cancelAction)
+                  #endif
+              }
+            }
+          }
+          ForEach(groups) { group in
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .top),
+                                     count: group.columns), alignment: .leading, spacing: gap) {
+              ForEach(group.sections) { section in
+                card(section, style: style, palette: palette, motion: group.motion)
+              }
+            }
+            .transition(group.motion.map { $0.effect.animation($0.animation) } ?? .identity)
+          }
+        }
+        // The grid and all indexed rows share the native scroll view.
+        // Preserve a stable hierarchy while the first descriptor arrives.
+        Group {
+          if screen.rowSource != nil || listRows != nil {
+            LazyVStack(alignment: .leading, spacing: gap) {
+              header
+              if let pageRows = listRows ?? pageRows {
+                pagedRows(pageRows, palette: palette, radius: CGFloat(style.radius))
+              }
+            }
+          } else {
+            header
+          }
+        }
+        .padding(CGFloat(style.inset))
+        .frame(maxWidth: CGFloat(style.max_width), alignment: .leading)
+        .frame(maxWidth: .infinity)
+      }
+    }
+  }
+
+  private func card(_ section: DengUiSection, style: DengUiStyle,
+                    palette: DengUiPalette, motion: DengUiMotion?) -> some View {
+    let rows = section.rows
+    return VStack(alignment: .leading, spacing: 8) {
+      if let header = section.header {
+        Text(header.resolve(resolveText)).font(.subheadline.weight(.semibold))
+          .foregroundStyle(Color(rgb: palette.muted)).padding(.horizontal, 6)
+          .accessibilityAddTraits(.isHeader)
+      }
+      VStack(spacing: 0) {
+        ForEach(rows, id: \.key) { _, index, item in
+          if index > 0 { Divider().padding(.horizontal, 16) }
+          semanticRow(item, palette: palette, motion: motion)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, item.drawsRowInsets ? 0 : 16)
+            .padding(.vertical, item.drawsRowInsets ? 0 : 14)
+            .background {
+              if case .hero = item {
+                Color(rgb: palette.hero)
+                if style.rings {
+                  Canvas { context, size in
+                    for i in 1...11 {
+                      let r = CGFloat(i * 11)
+                      let rect = CGRect(x: size.width - 44 - r, y: 32 - r, width: 2*r, height: 2*r)
+                      context.stroke(Path(ellipseIn: rect), with: .color(Color(rgb: palette.highlight).opacity(0.16)), lineWidth: 1)
+                    }
+                  }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+              }
+            }
+            .clipped()
+            .transition(motion?.effect ?? .identity)
+        }
+      }
+      .background(Color(rgb: palette.surface))
+      .clipShape(RoundedRectangle(cornerRadius: CGFloat(style.radius), style: .continuous))
+      // Only animate structural changes here. Live text has an independent
+      // timeline and must not animate the surrounding button layout.
+      .modifier(DengRowMotion(ids: rows.map(\.key), motion: motion))
+      if let footer = section.footer {
+        Text(footer.resolve(resolveText)).font(.footnote)
+          .foregroundStyle(Color(rgb: palette.muted)).padding(.horizontal, 6)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func semanticRow(_ item: DengUiItem, palette: DengUiPalette?, motion: DengUiMotion?) -> some View {
+    if let input = DengRowInput(item, resolve: resolveText) {
+      DengResolvedRow(input: input, palette: palette, actions: rowActions).equatable()
+    } else {
+      DengSemanticItemRow(item: item, resolveText: resolveText, avatarView: avatarView,
+                          onTrigger: handleAction, palette: palette, motion: motion, isCard: palette != nil)
+    }
+  }
+
+  private func pagedRows(_ rows: DengPagedSource, palette: DengUiPalette?,
+                         radius: CGFloat? = nil) -> some View {
+    DengPagedRows(rows: rows, palette: palette, resolveText: resolveText,
+                  avatarView: avatarView, onTrigger: { action, row in
+                    if presentedSheet == nil || split { request(action, row: row) }
+                  }, onChangeSource: cancelRowConfirmation, cardRadius: radius, selectedRow: screen.selectedRow)
+      .id(ObjectIdentifier(rows))
   }
 
   private var listBody: some View {
@@ -547,12 +1665,7 @@ struct DengSemanticListView: View {
       ForEach(screen.sections) { section in
         Section {
           ForEach(Array(section.items.enumerated()), id: \.offset) { _, item in
-            DengSemanticItemRow(
-              item: item,
-              resolveText: resolveText,
-              avatarView: avatarView,
-              onTrigger: handleAction
-            )
+            semanticRow(item, palette: nil, motion: nil)
           }
         } header: {
           if let hdr = section.header {
@@ -564,19 +1677,149 @@ struct DengSemanticListView: View {
           }
         }
       }
+      if let source = listRows ?? pageRows {
+        Section {
+          pagedRows(source, palette: nil)
+        }
+      }
     }
   }
 
   private func handleAction(_ action: DengUiAction) {
+    request(action, row: nil)
+  }
+
+  private func cancelRowConfirmation() {
+    guard gate.row != nil else { return }
+    gate.cancel()
+    showingConfirmation = false
+  }
+
+  private func request(_ action: DengUiAction, row: DengPendingRow?) {
+    #if DENGUI_SEMANTIC_PROBE
+    DengSemanticProbe.actionRequests += 1
+    #elseif DENGUI_IOS_CAPTURE && targetEnvironment(simulator)
+    dengCapturedActions.value += 1
+    #endif
+    if let ready = gate.request(action, row: row) {
+      execute(ready)
+    } else {
+      showingConfirmation = true
+    }
+  }
+
+  private func execute(_ action: DengUiAction) {
     if let jsonStr = action.encodedEventString() {
       dispatchJSON(jsonStr)
     }
     if action.dismissSheet {
-      onDismissSheet?()
+      onDismissSheet?(action.eventJson != nil && action.eventJson != .null)
     }
     if let sid = action.openSheet {
-      activeSheetId = sid
+      if let onOpenSheet { onOpenSheet(sid) } else { activeSheetId = sid }
     }
+  }
+}
+
+private extension View {
+  func dengControlID(_ id: String, disabled: Bool = false, takesTap: Bool = true) -> some View {
+    #if DENGUI_IOS_CAPTURE && targetEnvironment(simulator)
+    accessibilityIdentifier((takesTap ? "dengui:" : "dengui-input:") + id)
+    #else
+    accessibilityIdentifier(id)
+      #if DENGUI_SEMANTIC_PROBE && os(macOS)
+      .background(DengControlFrame(id: id, disabled: disabled, takesTap: takesTap).allowsHitTesting(false))
+      #endif
+    #endif
+  }
+}
+
+private struct DengNavigationView: View {
+  let routes: DengUiDestinations
+  let style: DengUiStyle
+  let palette: DengUiPalette
+  let scale: CGFloat
+  let resolveText: (String, [String: String]) -> String
+  let onTrigger: (DengUiAction) -> Void
+  @Environment(\.dengReduceMotion) private var reduceMotion
+
+  var body: some View {
+    ScrollViewReader { proxy in
+      Group {
+        if routes.rail {
+          ScrollView(.vertical) {
+            VStack(spacing: 4) {
+              ForEach(routes.buttons, id: \.id) { destination($0) }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, CGFloat(style.inset))
+          }
+          .frame(width: CGFloat(routes.spec.railWidth))
+        } else {
+          ScrollView(.horizontal) {
+            HStack(spacing: 4) {
+              ForEach(routes.buttons, id: \.id) { item in
+                destination(item)
+                  .containerRelativeFrame(.horizontal) { width, _ in
+                    let count = CGFloat(routes.buttons.count)
+                    return max(64 * max(scale, 1), (width - 4 * (count - 1)) / count)
+                  }
+              }
+            }
+          }
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 6)
+        }
+      }
+      .scrollBounceBehavior(.basedOnSize)
+      .background(Color(rgb: palette.surface))
+      .accessibilityElement(children: .contain)
+      .accessibilityLabel(routes.title.resolve(resolveText))
+      .onChange(of: routes.spec.selected, initial: true) { _, id in
+        proxy.scrollTo(id, anchor: .center)
+      }
+    }
+  }
+
+  private func destination(_ item: DengUiButton) -> some View {
+    let selected = item.id == routes.spec.selected
+    let title = item.label.resolve(resolveText)
+    let rail = routes.rail
+    let layout = rail ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 3))
+    return Button {
+      onTrigger(item.action)
+    } label: {
+      layout {
+        if let icon = item.icon {
+          Image(systemName: icon.sfSymbolName)
+            .font(.body)
+            .frame(width: 20 * scale, height: 20 * scale)
+            .accessibilityHidden(true)
+        }
+        Text(title)
+          .font(rail ? .body : .footnote)
+          .fontWeight(selected ? .bold : .medium)
+          .lineLimit(2)
+          .multilineTextAlignment(rail ? .leading : .center)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(.horizontal, rail ? 14 : 6)
+      .padding(.vertical, rail ? 8 : 6)
+      .frame(maxWidth: .infinity, minHeight: rail ? 48 : 54, alignment: rail ? .leading : .center)
+      .foregroundStyle(Color(rgb: selected ? palette.surface : palette.muted))
+      .background(selected ? Color(rgb: palette.accent) : Color.clear,
+                  in: RoundedRectangle(cornerRadius: min(16, CGFloat(style.radius))))
+      .contentShape(Rectangle())
+      .animation(reduceMotion || style.motion_ms == 0 ? nil :
+        .easeOut(duration: Double(style.motion_ms) / 1000), value: selected)
+    }
+    .buttonStyle(.plain)
+    .disabled(item.disabled)
+    .accessibilityLabel(title)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .dengControlID(item.id, disabled: item.disabled)
+    .id(item.id)
   }
 }
 
@@ -584,53 +1827,62 @@ private struct DengSemanticActionControl<Label: View>: View {
   let action: DengUiAction
   let role: ButtonRole?
   let disabled: Bool
-  let resolveText: (String, [String: String]) -> String
   let onTrigger: (DengUiAction) -> Void
   @ViewBuilder let label: () -> Label
 
-  @State private var confirms = false
-
   var body: some View {
     Button(role: role) {
-      if action.confirm != nil {
-        confirms = true
-      } else {
-        onTrigger(action)
-      }
+      onTrigger(action)
     } label: {
       label()
     }
     .disabled(disabled)
-    .confirmationDialog(
-      action.confirm?.title.resolve(resolveText) ?? "",
-      isPresented: $confirms,
-      titleVisibility: .visible
-    ) {
-      if let cfg = action.confirm {
-        Button(
-          cfg.confirmLabel.resolve(resolveText),
-          role: cfg.destructive ? .destructive : nil
-        ) {
-          onTrigger(action)
-        }
-        Button(
-          cfg.cancelLabel?.resolve(resolveText) ?? resolveText("app.cancel", [:]),
-          role: .cancel
-        ) {}
-      }
-    } message: {
-      if let body = action.confirm?.body {
-        Text(body.resolve(resolveText))
-      }
-    }
   }
 }
+
+#if os(macOS)
+// AppKit can replace the fill of a prominent button in an inactive
+// window. Keep the app's foreground and fill paired for styled cards.
+private struct DengPrimaryButtonStyle: ButtonStyle {
+  let palette: DengUiPalette
+  @Environment(\.isEnabled) private var enabled
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .padding(.horizontal, 14)
+      .frame(minHeight: 32)
+      .background(Color(rgb: palette.accent), in: Capsule())
+      .contentShape(Capsule())
+      .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.78 : 1)
+  }
+}
+#endif
 
 private struct DengSemanticButtonView: View {
   let button: DengUiButton
   let fullWidth: Bool
   let resolveText: (String, [String: String]) -> String
   let onTrigger: (DengUiAction) -> Void
+  var palette: DengUiPalette? = nil
+
+  private func labelColor(_ palette: DengUiPalette) -> Color {
+    switch button.role {
+    case .primary: return Color(rgb: palette.surface)
+    case .secondary: return Color(rgb: palette.ink)
+    case .plain: return Color(rgb: palette.accent)
+    case .destructive: return .red
+    }
+  }
+
+  // Borderless SwiftUI buttons otherwise shrink their hit region to the
+  // text line, even inside a card with generous outer padding.
+  private var borderlessMinimum: CGFloat {
+    #if os(macOS)
+    return 32
+    #else
+    return 48
+    #endif
+  }
 
   var body: some View {
     let role: ButtonRole? = button.role == .destructive ? .destructive : nil
@@ -638,57 +1890,334 @@ private struct DengSemanticButtonView: View {
       action: button.action,
       role: role,
       disabled: button.disabled,
-      resolveText: resolveText,
       onTrigger: onTrigger
     ) {
-      HStack(spacing: 6) {
+      let label = HStack(spacing: 6) {
         if let icon = button.icon {
           Image(systemName: icon.sfSymbolName)
         }
         Text(button.label.resolve(resolveText))
-          .lineLimit(1)
+          .lineLimit(palette == nil ? 1 : nil)
+          .multilineTextAlignment(.center)
       }
       .frame(maxWidth: fullWidth ? .infinity : nil)
+      #if os(macOS)
+      // Keep full-width card actions as easy to hit as their touch counterparts.
+      // Inline controls retain AppKit's compact sizing.
+      .frame(minHeight: palette != nil && fullWidth ? 44 : nil)
+      #endif
+      // A styled card sets a foreground higher in the view tree. Override
+      // it here so the native prominent button keeps a legible label.
+      if let palette {
+        if button.role == .destructive || button.role == .plain {
+          label
+            .foregroundStyle(labelColor(palette))
+            .frame(minWidth: borderlessMinimum, minHeight: borderlessMinimum)
+            .contentShape(Rectangle())
+        } else {
+          label.foregroundStyle(labelColor(palette))
+        }
+      } else {
+        label
+      }
     }
+    .dengControlID(button.id, disabled: button.disabled)
 
     switch button.role {
     case .primary:
+      #if os(macOS)
+      if let palette {
+        control.buttonStyle(DengPrimaryButtonStyle(palette: palette))
+      } else {
+        control.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+      }
+      #else
       control
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.capsule)
         .controlSize(.large)
+      #endif
     case .secondary:
       control
         .buttonStyle(.bordered)
         .buttonBorderShape(.capsule)
         .controlSize(.large)
     case .destructive, .plain:
-      control
+      if palette != nil {
+        control
+          .buttonStyle(.borderless)
+          .controlSize(.large)
+          .opacity(button.disabled ? 0.45 : 1)
+      } else {
+        control
+      }
     }
+  }
+}
+
+// Only compare resolved presentation data. A resolver can return different
+// text for the same key after a locale change. Custom avatars and live values
+// stay on the regular render path. Confirmation text is resolved by the parent.
+struct DengRowInput: Equatable {
+  let item: DengUiItem
+  let labels: [DengUiText: String]
+
+  init?(_ item: DengUiItem, resolve: (String, [String: String]) -> String) {
+    var labels: [DengUiText: String] = [:]
+    func include(_ text: DengUiText?) {
+      guard let text, case .key(let key, let args) = text, labels[text] == nil else { return }
+      labels[text] = resolve(key, args)
+    }
+    switch item {
+    case .row(_, let title, let subtitle, let value, _, let seed, _),
+         .actionRow(_, let title, let subtitle, let value, _, let seed, _, _, _, _):
+      guard seed == nil else { return nil }
+      include(title)
+      include(subtitle)
+      include(value)
+      if case .actionRow(_, _, _, _, _, _, _, .badge(let badge), _, _) = item { include(badge) }
+    case .textField(_, let title, _, let placeholder, _, _, _):
+      include(title)
+      include(placeholder)
+    case .toggle(_, let title, let subtitle, _, _):
+      include(title)
+      include(subtitle)
+    case .picker(_, let title, _, _, let options):
+      include(title)
+      for option in options { include(option.label) }
+    case .banner(let banner):
+      include(banner.text)
+      if banner.retryAction != nil { include(banner.retryLabel ?? .key("app.retry", [:])) }
+    case .button(let button):
+      include(button.label)
+    case .hero, .metricStrip, .progress, .graphic, .emptyState, .divider:
+      return nil
+    }
+    self.item = item
+    self.labels = labels
+  }
+
+  func resolve(_ key: String, _ args: [String: String]) -> String {
+    labels[.key(key, args)] ?? key
+  }
+}
+
+// Retain only the action channel, never a closure over a previous screen.
+// The current presenter handles events and confirmation synchronously.
+@MainActor
+private final class DengRowActions: Equatable {
+  let events = PassthroughSubject<DengUiAction, Never>()
+  nonisolated static func == (lhs: DengRowActions, rhs: DengRowActions) -> Bool { lhs === rhs }
+}
+
+private struct DengResolvedRow: View, Equatable {
+  let input: DengRowInput
+  let palette: DengUiPalette?
+  let actions: DengRowActions
+
+  var body: some View {
+    DengSemanticItemRow(item: input.item, resolveText: input.resolve, avatarView: nil,
+                        onTrigger: actions.events.send, palette: palette, isCard: palette != nil)
+  }
+}
+
+private extension DengUiItem {
+  var drawsRowInsets: Bool {
+    switch self {
+    case .row, .actionRow: true
+    default: false
+    }
+  }
+}
+
+private struct DengProgress: View {
+  let id: String
+  let title: String
+  let label: String
+  let fraction: Double?
+  let motion: DengUiMotion?
+  let palette: DengUiPalette?
+  @Environment(\.dengReduceMotion) private var reduceMotion
+
+  var body: some View {
+    let name = Text(title)
+    let status = Text(label).monospacedDigit()
+      .foregroundStyle(palette.map { Color(rgb: $0.muted) } ?? .secondary)
+    VStack(alignment: .leading, spacing: 8) {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 12) {
+          name.fixedSize()
+          Spacer(minLength: 0)
+          status.fixedSize()
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          name
+          status
+        }
+      }
+      if let fraction {
+        ProgressView(value: fraction)
+          .progressViewStyle(.linear)
+          .animation(reduceMotion ? nil : motion?.animation, value: fraction)
+      } else if reduceMotion || (palette != nil && motion == nil) {
+        Capsule().fill(.tint.opacity(0.18)).frame(height: 5)
+      } else {
+        ProgressView().progressViewStyle(.linear)
+      }
+    }
+    .accessibilityRepresentation {
+      ProgressView(value: fraction) { Text(title) }
+        .accessibilityIdentifier(id)
+        .accessibilityValue(Text(label))
+    }
+  }
+}
+
+// Keep the native editor for selection, dictation and marked text. The
+// surrounding fill also accepts a tap, including outside the text line.
+private struct DengEditor: View {
+  let label: String
+  let placeholder: String?
+  let minLines: Int
+  let maxLines: Int
+  let accent: Color
+  @Binding var value: String
+  @FocusState private var focused: Bool
+  @State private var draft: String?
+
+  // SwiftUI can read the binding again before the next page snapshot
+  // reaches this row. Echo the latest edit immediately in that interval.
+  private var text: Binding<String> {
+    Binding(
+      get: { draft ?? value },
+      set: { next in
+        draft = next
+        value = next
+      }
+    )
+  }
+
+  #if os(macOS)
+  private var editorInset: CGFloat { 8 }
+  private var placeholderInset: CGFloat { 0 }
+  private var minimumHeight: CGFloat { minLines > 1 ? 48 : 32 }
+  #else
+  private var editorInset: CGFloat { 0 }
+  private var placeholderInset: CGFloat { 8 }
+  private var minimumHeight: CGFloat { minLines > 1 ? 64 : 48 }
+  #endif
+
+  @ViewBuilder private var input: some View {
+    let visible = draft ?? value
+    if maxLines > 1 {
+      // TextEditor owns the whole hit region. Measure at the editor's
+      // inset, including a trailing empty line, without an extra AX node.
+      Text(verbatim: visible.isEmpty || visible.hasSuffix("\n") ? visible + " " : visible)
+        .lineLimit(minLines...maxLines)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: minimumHeight)
+        .hidden().accessibilityHidden(true)
+        .overlay {
+          TextEditor(text: text)
+            .scrollContentBackground(.hidden)
+            .focused($focused)
+            .accessibilityLabel(Text(label))
+            .overlay(alignment: .topLeading) {
+              if visible.isEmpty, let placeholder {
+                Text(placeholder).lineLimit(1).foregroundStyle(.secondary)
+                  .padding(.top, placeholderInset).padding(.horizontal, 5)
+                  .allowsHitTesting(false).accessibilityHidden(true)
+              }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, editorInset)
+        }
+        .font(.body)
+    } else {
+      TextField(label, text: text, prompt: placeholder.map { Text($0) })
+        .focused($focused)
+        .labelsHidden()
+        .accessibilityLabel(Text(label))
+        .textFieldStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(minHeight: 48)
+    }
+  }
+
+  private var styled: some View {
+    input
+      .background {
+        RoundedRectangle(cornerRadius: 10)
+          .fill(.primary.opacity(0.055))
+          .contentShape(Rectangle())
+          .onTapGesture { focused = true }
+      }
+      .overlay {
+        RoundedRectangle(cornerRadius: 10)
+          .strokeBorder(focused ? accent : Color.primary.opacity(0.15), lineWidth: focused ? 2 : 1)
+          .allowsHitTesting(false)
+      }
+  }
+
+  @ViewBuilder private var field: some View {
+    #if os(macOS)
+    if maxLines == 1 {
+      TextField(label, text: text, prompt: placeholder.map { Text($0) })
+        .labelsHidden()
+        .accessibilityLabel(Text(label))
+        .textFieldStyle(.roundedBorder)
+        .focused($focused)
+    } else {
+      styled
+    }
+    #else
+    styled
+    #endif
+  }
+
+  var body: some View {
+    field
+      .onChange(of: value) { draft = nil }
+      .onChange(of: focused) { if !focused { draft = nil } }
   }
 }
 
 private struct DengSemanticItemRow: View {
   let item: DengUiItem
+  @Environment(\.dengLabels) private var labels
   let resolveText: (String, [String: String]) -> String
   let avatarView: ((String, DengUiIcon?) -> AnyView)?
   let onTrigger: (DengUiAction) -> Void
+  var palette: DengUiPalette? = nil
+  var motion: DengUiMotion? = nil
+  var isCard = false
 
   @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
+    #if DENGUI_SEMANTIC_PROBE
+    let _ = DengSemanticProbe.rowBodies[item.listIdentity, default: 0] += 1
+    #endif
     switch item {
     case .hero(let hero):
       VStack(alignment: .leading, spacing: 12) {
         HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
-          avatarOrIcon(seed: hero.avatarSeed, icon: hero.icon, size: 52)
+          if let palette, hero.avatarSeed == nil, let icon = hero.icon {
+            Image(systemName: icon.sfSymbolName).font(.title2)
+              .foregroundStyle(Color(rgb: palette.highlight)).accessibilityHidden(true)
+          } else {
+            avatarOrIcon(seed: hero.avatarSeed, icon: hero.icon, size: 52)
+          }
           VStack(alignment: .leading, spacing: 3) {
-            Text(hero.title.resolve(resolveText))
-              .font(.headline)
+            DengValueText(value: hero.title.resolve(resolveText), motion: motion)
+              .font(palette == nil ? .headline : .title.bold())
             if let sub = hero.subtitle {
-              Text(sub.resolve(resolveText))
+              DengValueText(value: sub.resolve(resolveText), motion: motion)
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.map { Color(rgb: $0.on_hero).opacity(0.82) } ?? .secondary)
             }
             if let mono = hero.monoDetail, !mono.isEmpty {
               Text(mono)
@@ -710,79 +2239,72 @@ private struct DengSemanticItemRow: View {
         }
       }
       .padding(.vertical, 4)
+      .foregroundStyle(palette.map { Color(rgb: $0.on_hero) } ?? .primary)
 
     case .row(_, let title, let subtitle, let value, let icon, let avatarSeed, let tone):
-      HStack(spacing: 12) {
-        if avatarSeed != nil || icon != nil {
-          avatarOrIcon(seed: avatarSeed, icon: icon, size: 36, tone: tone)
-        }
-        VStack(alignment: .leading, spacing: 2) {
-          Text(title.resolve(resolveText))
-            .foregroundStyle(tone.color)
-          if let sub = subtitle {
-            Text(sub.resolve(resolveText))
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
-          }
-        }
-        Spacer(minLength: 8)
-        if let val = value {
-          Text(val.resolve(resolveText))
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.trailing)
-        }
-      }
+      rowLabel(title, subtitle, value, icon, avatarSeed, tone, nil)
 
-    case .actionRow(_, let title, let subtitle, let value, let icon, let avatarSeed, let tone, let accessory, let disabled, let action):
+    case .actionRow(let id, let title, let subtitle, let value, let icon, let avatarSeed, let tone, let accessory, let disabled, let action):
       DengSemanticActionControl(
         action: action,
         role: tone == .destructive ? .destructive : nil,
         disabled: disabled,
-        resolveText: resolveText,
         onTrigger: onTrigger
       ) {
-        HStack(spacing: 12) {
-          if avatarSeed != nil || icon != nil {
-            avatarOrIcon(seed: avatarSeed, icon: icon, size: 36, tone: tone)
-          }
-          VStack(alignment: .leading, spacing: 2) {
-            Text(title.resolve(resolveText))
-              .foregroundStyle(tone.color)
-            if let sub = subtitle {
-              Text(sub.resolve(resolveText))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            }
-          }
-          Spacer(minLength: 8)
-          if let val = value {
-            Text(val.resolve(resolveText))
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
-          }
-          accessoryView(accessory)
-        }
-        .contentShape(Rectangle())
+        rowLabel(title, subtitle, value, icon, avatarSeed, tone, accessory)
+          .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+      .dengControlID(id, disabled: disabled)
 
-    case .toggle(_, let title, let subtitle, let checked, let action):
-      Toggle(isOn: Binding(
+    case .textField(let id, let title, let value, let placeholder, let disabled, let minLines, let maxLines):
+      let label = title.resolve(resolveText)
+      VStack(alignment: .leading, spacing: 6) {
+        Text(label).font(.subheadline).accessibilityHidden(true)
+        DengEditor(label: label, placeholder: placeholder?.resolve(resolveText),
+                   minLines: minLines, maxLines: maxLines,
+                   accent: palette.map { Color(rgb: $0.accent) } ?? .accentColor, value: Binding(
+          get: { value },
+          set: { if let action = item.edit($0) { onTrigger(action) } }
+        ))
+          .disabled(disabled)
+          .dengControlID(id, disabled: disabled, takesTap: false)
+      }
+    case .toggle(let id, let title, let subtitle, let checked, let action):
+      let binding = Binding(
         get: { checked },
-        set: { _ in onTrigger(action) }
-      )) {
-        VStack(alignment: .leading, spacing: 2) {
-          Text(title.resolve(resolveText))
-          if let sub = subtitle {
-            Text(sub.resolve(resolveText))
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
+        set: { next in if next != checked { onTrigger(action) } }
+      )
+      let label = VStack(alignment: .leading, spacing: 2) {
+        Text(title.resolve(resolveText))
+        if let sub = subtitle {
+          Text(sub.resolve(resolveText))
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
       }
+      #if os(iOS)
+      // A labeled Toggle exposes the entire row to accessibility but
+      // UISwitch only handles hits in its own bounds. Give the label a
+      // separate hit area and keep one named native switch for VoiceOver.
+      HStack(spacing: 12) {
+        label
+          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+          .contentShape(Rectangle())
+          .onTapGesture { onTrigger(action) }
+          .accessibilityHidden(true)
+        Toggle(isOn: binding) { label }
+          .labelsHidden()
+          .fixedSize()
+          .frame(minHeight: 44)
+          .dengControlID(id)
+      }
+      #else
+      Toggle(isOn: binding) { label }
+        .dengControlID(id)
+      #endif
 
-    case .picker(_, let title, let style, let selected, let options):
+    case .picker(let id, let title, let style, let selected, let options):
       let selectionBinding = Binding<String>(
         get: { selected },
         set: { nextVal in
@@ -797,10 +2319,28 @@ private struct DengSemanticItemRow: View {
             Text(opt.label.resolve(resolveText)).tag(opt.value)
           }
         }
-        if style == .segmented {
-          picker
-            .pickerStyle(.segmented)
-            .labelsHidden()
+        .dengControlID(id, takesTap: false)
+        if style == .segmented && (!typeSize.isAccessibilitySize || palette == nil) {
+          VStack(alignment: .leading, spacing: 8) {
+            if palette != nil { Text(title.resolve(resolveText)).font(.body) }
+            picker.pickerStyle(.segmented).labelsHidden()
+          }
+        } else if palette != nil {
+          // Prefer one line only when both localized strings fit at their
+          // natural width. Keep the same native picker for the stacked form.
+          ViewThatFits(in: .horizontal) {
+            if !typeSize.isAccessibilitySize {
+              HStack {
+                Text(title.resolve(resolveText)).fixedSize()
+                Spacer()
+                picker.pickerStyle(.menu).labelsHidden().fixedSize()
+              }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+              Text(title.resolve(resolveText))
+              picker.pickerStyle(.menu).labelsHidden()
+            }
+          }
         } else {
           picker.pickerStyle(.menu)
         }
@@ -816,36 +2356,55 @@ private struct DengSemanticItemRow: View {
           }
         }
         .font(.footnote)
-        .foregroundStyle(banner.tone.color)
+        .foregroundStyle(banner.tone.color(in: palette))
         Spacer(minLength: 8)
         if let retry = banner.retryAction {
-          Button(banner.retryLabel?.resolve(resolveText) ?? resolveText("app.retry", [:])) {
+          Button {
             onTrigger(retry)
+          } label: {
+            Text(banner.retryLabel?.resolve(resolveText) ?? labels?.retry ?? resolveText("app.retry", [:]))
+              #if os(iOS)
+              .frame(minWidth: 44, minHeight: 44)
+              .contentShape(Rectangle())
+              #endif
           }
+          .dengControlID(banner.id)
           .font(.footnote.weight(.semibold))
         }
       }
 
+    case .progress(let id, let title, let label, let completed, let total):
+      DengProgress(id: id, title: title.resolve(resolveText), label: label.resolve(resolveText),
+                   fraction: completed.map { Double($0) / Double(total) },
+                   motion: motion, palette: palette)
+
+    case .graphic(let g):
+      DengGraphic(graphic: g, title: g.title.resolve(resolveText), summary: g.summary.resolve(resolveText),
+                  muted: palette.map { Color(rgb: $0.muted) } ?? .secondary, motion: motion)
+
     case .metricStrip(_, let metrics):
-      HStack {
+      let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+      layout {
         ForEach(Array(metrics.enumerated()), id: \.offset) { _, m in
-          VStack(alignment: .leading, spacing: 2) {
+          VStack(alignment: palette == nil ? .leading : .center, spacing: 2) {
             Text(m.label.resolve(resolveText))
               .font(.caption)
-              .foregroundStyle(.secondary)
-            Text(m.value.resolve(resolveText))
+              .foregroundStyle(palette.map { Color(rgb: $0.muted) } ?? .secondary)
+            DengValueText(value: m.value.resolve(resolveText), motion: motion)
               .font(.headline.monospacedDigit())
           }
-          Spacer()
+          .frame(maxWidth: palette == nil ? nil : .infinity)
+          if palette == nil { Spacer() }
         }
       }
 
     case .button(let btn):
       DengSemanticButtonView(
         button: btn,
-        fullWidth: false,
+        fullWidth: palette != nil,
         resolveText: resolveText,
-        onTrigger: onTrigger
+        onTrigger: onTrigger,
+        palette: palette
       )
 
     case .emptyState(_, let title, let bodyText, let icon, let action):
@@ -859,7 +2418,8 @@ private struct DengSemanticItemRow: View {
             button: btn,
             fullWidth: false,
             resolveText: resolveText,
-            onTrigger: onTrigger
+            onTrigger: onTrigger,
+            palette: palette
           )
         }
       }
@@ -871,22 +2431,60 @@ private struct DengSemanticItemRow: View {
 
   @ViewBuilder
   private func heroButtons(_ hero: DengUiHeroItem) -> some View {
-    if let primary = hero.primaryAction {
-      DengSemanticButtonView(
-        button: primary,
-        fullWidth: true,
-        resolveText: resolveText,
-        onTrigger: onTrigger
-      )
+    if let palette {
+      ForEach([hero.primaryAction, hero.secondaryAction].compactMap { $0 }, id: \.id) { button in
+        let primary = button.role == .primary
+        Button(role: button.role == .destructive ? .destructive : nil) {
+          onTrigger(button.action)
+        } label: {
+          HStack {
+            if let icon = button.icon { Image(systemName: icon.sfSymbolName) }
+            Text(button.label.resolve(resolveText)).font(.body.weight(.semibold))
+          }
+          .foregroundStyle(Color(rgb: primary ? palette.hero : palette.on_hero))
+          .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 48)
+          .background(primary ? Color(rgb: palette.highlight) : Color(rgb: palette.on_hero).opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain).disabled(button.disabled).opacity(button.disabled ? 0.55 : 1)
+        .dengControlID(button.id, disabled: button.disabled)
+      }
+    } else {
+      if let primary = hero.primaryAction {
+        DengSemanticButtonView(button: primary, fullWidth: true, resolveText: resolveText, onTrigger: onTrigger)
+      }
+      if let secondary = hero.secondaryAction {
+        DengSemanticButtonView(button: secondary, fullWidth: true, resolveText: resolveText, onTrigger: onTrigger)
+      }
     }
-    if let secondary = hero.secondaryAction {
-      DengSemanticButtonView(
-        button: secondary,
-        fullWidth: true,
-        resolveText: resolveText,
-        onTrigger: onTrigger
-      )
+  }
+
+  // Keep all the insets inside the button label. The same card has the
+  // same hit target whether it lives in a grid or a paged list.
+  private func rowLabel(_ title: DengUiText, _ subtitle: DengUiText?, _ value: DengUiText?,
+                        _ icon: DengUiIcon?, _ avatar: String?, _ tone: DengUiTone,
+                        _ accessory: DengUiAccessory?) -> some View {
+    let muted = palette.map { Color(rgb: $0.muted) } ?? Color.secondary
+    return HStack(spacing: 12) {
+      if avatar != nil || icon != nil {
+        avatarOrIcon(seed: avatar, icon: icon, size: 36, tone: tone)
+      }
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title.resolve(resolveText))
+          .foregroundStyle(tone.color(in: palette))
+        if let subtitle {
+          Text(subtitle.resolve(resolveText)).font(.subheadline).foregroundStyle(muted)
+        }
+      }
+      Spacer(minLength: 8)
+      if let value {
+        Text(value.resolve(resolveText))
+          .font(.subheadline).foregroundStyle(muted).multilineTextAlignment(.trailing)
+      }
+      if let accessory { accessoryView(accessory) }
     }
+    .padding(.horizontal, isCard ? 16 : 0)
+    .padding(.vertical, isCard ? 14 : 0)
+    .frame(minHeight: isCard ? 52 : nil)
   }
 
   @ViewBuilder
@@ -901,7 +2499,7 @@ private struct DengSemanticItemRow: View {
     } else if let icon {
       Image(systemName: icon.sfSymbolName)
         .font(size >= 48 ? .title2 : .body)
-        .foregroundStyle(tone == .default ? Color.accentColor : tone.color)
+        .foregroundStyle((tone == .default ? DengUiTone.accent : tone).color(in: palette))
         .frame(width: size, height: size)
         .background(Color.secondary.opacity(0.12), in: Circle())
     }
@@ -915,14 +2513,14 @@ private struct DengSemanticItemRow: View {
     case .chevron:
       Image(systemName: "chevron.forward")
         .font(.footnote.weight(.semibold))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(DengUiTone.secondary.color(in: palette))
     case .checkmark:
       Image(systemName: "checkmark.circle.fill")
-        .foregroundStyle(Color.accentColor)
+        .foregroundStyle(DengUiTone.accent.color(in: palette))
     case .badge(let t):
       Text(t.resolve(resolveText))
         .font(.footnote.weight(.semibold))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(palette.map { Color(rgb: $0.muted) } ?? .secondary)
     }
   }
 }

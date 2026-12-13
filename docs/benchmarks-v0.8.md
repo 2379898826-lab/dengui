@@ -3,6 +3,83 @@
 - **Hardware / OS**: Apple Silicon `arm64`, `Darwin 27.0.0`
 - **Toolchain**: `moon 0.1.20261126` / `moonc v1.0.0-rc1+3c0520448` (`--target native --release`)
 
+## Semantic session lookup
+
+Release means on 2026-12-12, Darwin 27 arm64, Node 24.21.0 for JS.
+The [fixture](../ui/bench_test.mbt) constructs one section of uniquely named buttons.
+Presentation includes validation and indexing. Both reads include JSON output
+serialization. The single read targets the last button. Full inspection includes
+every visible button. Activation includes building the command and checking that
+it returned an event. It excludes the reducer, transport, layout and rendering.
+
+| Target | Buttons | Present | Read one | Read all | Activate last |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Native | 10 | 0.89 µs | 0.91 µs | 5.61 µs | 0.32 µs |
+| Native | 5,000 | 472.91 µs | 0.91 µs | 2.55 ms | 0.32 µs |
+| JS | 10 | 0.69 µs | 0.96 µs | 6.24 µs | 0.28 µs |
+| JS | 5,000 | 368.06 µs | 0.97 µs | 3.74 ms | 0.29 µs |
+
+Use `control` when the target is known and `inspect` for discovery.
+Each result averages ten timed groups. Reproduce with the following commands.
+
+```sh
+moon bench --target native --release ui
+moon bench --target js --release ui
+```
+
+### Indexed text edits
+
+On 2026-12-13 an additional case replaced the last button with a [controlled
+field](../ui/README.mbt.md). Each iteration builds an `edit` command for
+`月光🌙`, advances the session revision, checks the returned field and value,
+and serializes the reply. The screen is indexed once outside the timed loop.
+The measurement excludes dispatch to the core, rebuilding the screen, input
+method processing, layout and rendering.
+
+| Release target | 10 controls | 5,000 controls |
+| --- | ---: | ---: |
+| Native | 805.91 ± 4.89 ns | 827.97 ± 4.99 ns |
+| JS | 870.97 ± 22.60 ns | 878.15 ± 12.59 ns |
+
+Values are mean and standard deviation over ten groups of 100,000 iterations
+on Darwin 27 arm64 with Moon 0.1.20261207, moonc v1.0.0-rc2+ca74ebe6d and
+Node 24.21.0. Run the commands above with `ui/bench_test.mbt` as the path.
+
+## Incremental slice comparison
+
+Paired release runs on 2026-12-12, Darwin 27 arm64. Each pair compares the eager
+and dependency-tracked paths in the same executable. Both dispatch a typed draft
+edit and serialize the v2 step. There are 5,000 messages with 50 in the active
+conversation. Each value is the mean of ten timed groups. The ratio divides
+eager time by selected time.
+
+| Workload | Target | Eager | Selected | Ratio |
+| --- | --- | ---: | ---: | ---: |
+| [Compact root, 100 conversations](../core/bench_scale_test.mbt) | Native | 14.39 µs | 1.78 µs | 8.08× |
+| Compact root, 100 conversations | JS | 25.47 µs | 2.05 µs | 12.42× |
+| [Chat demo, full root](../demos/chat_realtime/bench_test.mbt) | Native | 46.09 µs | 8.64 µs | 5.33× |
+| Chat demo, full root | JS | 113.46 µs | 15.09 µs | 7.52× |
+
+The compact root contains counts and draft metadata. The chat demo still sends
+the entire active thread inside the changed ViewModel. Both avoid scanning the
+message history on each keystroke. Tests compare decoded step objects, including
+the delta and revision, after edits and conversation switches. These timings
+exclude input decoding, foreign calls, host JSON parsing, layout and painting.
+They measure two dengui implementations on this machine.
+
+```sh
+moon bench --target native --release core/bench_scale_test.mbt --no-parallelize
+moon bench --target js --release core/bench_scale_test.mbt --no-parallelize
+moon bench --target native --release demos/chat_realtime --no-parallelize
+moon bench --target js --release demos/chat_realtime --no-parallelize
+```
+
+The historical append benchmark below grew its message array during sampling
+and reused it for switching. The replacement `scale_5k_start_append_1_msg`
+starts each sample from the same immutable seed and includes Core creation
+and snapshot. Switching now has an independent 5,000-message fixture. Measure
+both anew before making comparisons.
+
 ## 1. Core Scale Benchmarks (`moon bench --target native --release core`)
 
 Measured from [bench_test.mbt](../core/bench_test.mbt) and [bench_scale_test.mbt](../core/bench_scale_test.mbt):

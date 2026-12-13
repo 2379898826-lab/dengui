@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orders · dengui list benchmark</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; font:14px system-ui,sans-serif; color:#17243a; background:#eef2f7 }
+  main { background:white; margin:auto; max-width:1280px; height:100dvh; display:flex; flex-direction:column }
+  .row { display:grid; grid-template-columns:105px minmax(130px,1fr) 140px 20% 120px; align-items:center; padding:0 24px; height:52px; border-bottom:1px solid #edf0f4 }
+  header.row { flex:none; height:44px; color:#52647b; font-weight:600; font-size:12px; background:#f8fafc }
+  button { cursor:pointer; font:inherit; color:inherit; border:0; background:none; padding:0 }
+  button:hover { color:#1062bc }
+  #run { margin-inline-start:12px; color:#1457a7 }
+  #sort,.amount { text-align:right; font-variant-numeric:tabular-nums; font-weight:600 }
+  #port { flex:1; overflow:auto; overflow-anchor:none; position:relative }
+  #surface { overflow:clip; position:relative }
+  #block { position:absolute; left:0; right:0; top:0 }
+  #block .row:hover { background:#edf6ff }
+  .customer { display:flex; align-items:center; gap:10px; white-space:nowrap; overflow:hidden }
+  .avatar { border-radius:50%; display:grid; place-items:center; width:32px; height:32px; flex:none; color:white; font-size:12px; font-weight:600 }
+  .status { padding:4px 10px; border-radius:20px; font-size:12px; font-weight:600; justify-self:start }
+  progress { width:72%; height:10px; accent-color:#376bec }
+  dialog { border:0; border-radius:20px; padding:24px; max-width:90vw }
+  dialog::backdrop { background:#11182766 }
+  pre { white-space:pre-wrap; line-height:1.8 }
+  @media(max-width:700px) {
+    .row { grid-template-columns:1fr 94px 100px; padding:0 12px }
+    .number,.progress { display:none }
+    .customer { font-size:12px }
+  }
+  @media(max-width:450px) {
+    .row { grid-template-columns:1fr 100px }
+    .status { display:none }
+  }
+</style>
+<main id="app">
+  <header class="row">
+    <span class="number">ORDER</span>
+    <span>CUSTOMER · <button id="size"></button><button id="run">Run benchmark</button></span>
+    <span class="status">STATUS</span>
+    <span class="progress">PROGRESS</span>
+    <button id="sort">AMOUNT ↕</button>
+  </header>
+  <div id="port" tabindex="0" role="list" aria-label="Orders">
+    <div id="surface"><div id="block"></div></div>
+  </div>
+</main>
+<dialog><pre></pre><button id="done">Explore orders</button></dialog>
+<template id="order">
+  <div class="row" role="listitem">
+    <span class="number"></span>
+    <span class="customer"><span class="avatar"></span><span></span></span>
+    <span class="status"></span>
+    <progress class="progress" max="100"></progress>
+    <span class="amount"></span>
+  </div>
+</template>
+<script type="module">
+import { orders, sortOrders, rows } from './orders.js';
+const $ = id => document.getElementById(id);
+const port = $('port'), block = $('block'), surface = $('surface'), app = $('app');
+const first = 'Aria Leo Emma Luca Bea Noah Ada Finn Vera Eli Anne Noel Mila Sam Rosa Tom'.split(' ');
+const last = 'Klein Huang Kim Moore Lopez Roy Costa Singh Okada Patel Tran Lin Bell'.split(' ');
+const states = [['Paid','#dcfce7','#166534'],['Refunded','#fee2e2','#991b1b'],
+  ['Shipped','#dbeafe','#1e40af'],['Pending','#fef3c7','#92400e']];
+const usd = new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
+let model, count, current, highWater, previousKey, running = false;
+function fill(el, [id, cents, progress]) {
+  if (el.dataset.id === String(id)) return;
+  el.dataset.id = id;
+  const [num,customer,status,bar,amount] = el.children;
+  const name = first[id * 7 % first.length], surname = last[(id * 5 + Math.floor(id/3)) % last.length];
+  num.textContent = '#' + (10200 + id);
+  customer.firstElementChild.textContent = name[0] + surname[0];
+  customer.firstElementChild.style.background = 'hsl(' + id * 113 % 360 + ' 48% 42%)';
+  customer.lastElementChild.textContent = name + ' ' + surname;
+  const [label, bg, fg] = states[id % 4];
+  status.textContent = label;
+  status.style.background = bg;
+  status.style.color = fg;
+  bar.value = progress;
+  bar.setAttribute('aria-label', 'Order ' + (10200 + id) + ' progress');
+  amount.textContent = usd.format(cents / 100);
+}
+function paint() {
+  const height = port.clientHeight, top = port.scrollTop;
+  const key = height + '/' + top;
+  if (previousKey === key) return;
+  previousKey = key;
+  current = JSON.parse(rows(model, top, height));
+  const {window: w, rows: data} = current;
+  surface.style.height = w.extent + 'px';
+  block.style.transform = 'translateY(' + w.offset + 'px)';
+  // Keep overlapping rows on small scrolls. A distant jump reuses the same bounded pool.
+  const delta = w.start - Number(block.dataset.start || 0);
+  if (Math.abs(delta) < block.childElementCount) {
+    for (let i=0; i<Math.abs(delta); i++) {
+      if (delta > 0) block.append(block.firstElementChild);
+      else block.prepend(block.lastElementChild);
+    }
+  }
+  block.dataset.start = w.start;
+  while (block.childElementCount > data.length) block.lastElementChild.remove();
+  for (let i=0; i<data.length; i++) {
+    if (!block.children[i]) block.append($('order').content.cloneNode(true));
+    const el = block.children[i];
+    fill(el, data[i]);
+    el.setAttribute('aria-posinset', w.start + i + 1);
+    el.setAttribute('aria-setsize', count);
+  }
+  highWater = Math.max(highWater, data.length);
+}
+function reset(n) {
+  count = n;
+  highWater = 0;
+  model = orders(n);
+  $('size').textContent = n.toLocaleString('en-US') + ' rows ▾';
+  $('sort').textContent = 'AMOUNT ↕';
+  previousKey = undefined;
+  port.scrollTop = 0;
+  paint();
+}
+function sort() {
+  sortOrders(model);
+  previousKey = undefined;
+  paint();
+  $('sort').textContent = current.sorted ? 'AMOUNT ↓' : 'AMOUNT ↕';
+}
+$('sort').onclick = () => { if (!running) sort(); };
+$('size').onclick = () => { if (!running) reset(count === 10000 ? 1000000 : 10000); };
+port.addEventListener('scroll', paint, {passive:true});
+new ResizeObserver(paint).observe(port);
+const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+const percentile = (values, p) => [...values].sort((a,b)=>a-b)[Math.ceil(values.length*p)-1];
+function check(test, msg) { if (!test) throw new Error(msg); }
+async function measure(n) {
+  app.style.cssText = 'width:1280px;height:800px;max-width:none';
+  block.replaceChildren();
+  delete block.dataset.start;
+  const start = performance.now();
+  reset(n);
+  const mountMs = performance.now() - start;
+  await frame(); await frame();
+  const sortMs = [];
+  for (let i=0;i<5;i++) {
+    const t = performance.now();
+    sort();
+    sortMs.push(performance.now()-t);
+    check(current.sorted && current.rows.every((r,i,a) => !i || a[i-1][1]>=r[1]),'amount order');
+    await frame();
+    sort();
+    await frame();
+  }
+  const scrollMs = [], intervals = [], resizeMs = [];
+  const scale = (port.scrollHeight - port.clientHeight) / (n * 52 - port.clientHeight);
+  let last = await frame();
+  for (let i=1;i<=120;i++) {
+    const t = performance.now();
+    port.scrollTop = i * 117 * scale;
+    paint();
+    scrollMs.push(performance.now()-t);
+    check(Math.abs(current.window.first - Math.floor(i*117/52)) <= 1, 'incorrect logical scroll');
+    check(+block.firstElementChild.dataset.id === current.window.start, 'incorrect recycled row');
+    const stamp = await frame();
+    intervals.push(stamp-last);
+    last = stamp;
+  }
+  port.scrollTop = port.scrollHeight;
+  paint();
+  check(current.window.end === n && +block.lastElementChild.dataset.id === n-1, 'end unreachable');
+  check(Math.abs(block.getBoundingClientRect().bottom-port.getBoundingClientRect().bottom)<1,'end gap');
+  port.scrollTop = 0;
+  for (let i=0;i<=60;i++) {
+    const t = performance.now();
+    app.style.width = Math.round(640+560*i/60)+'px';
+    app.style.height = Math.round(480+320*i/60)+'px';
+    paint();
+    void block.offsetHeight;
+    resizeMs.push(performance.now()-t);
+    await frame();
+  }
+  check(highWater <= 24 && current.window.first === 0,'virtualization bound');
+  return {n, mountMs, highWater, sortMedian:percentile(sortMs,.5), scrollP95:percentile(scrollMs,.95),
+    intervalP95:percentile(intervals,.95), resizeP95:percentile(resizeMs,.95),
+    raw:{sortMs, scrollMs, intervals, resizeMs}};
+}
+async function run() {
+  if (running) return;
+  running = true;
+  $('run').textContent = 'Running…';
+  const report = {engine:navigator.userAgent, dpr:devicePixelRatio, results:[]};
+  try {
+    for (const n of [10000,1000000]) report.results.push(await measure(n));
+    report.ok = true;
+  } catch (e) { report.ok = false; report.error = String(e); }
+  running = false;
+  $('run').textContent = 'Run benchmark';
+  app.removeAttribute('style');
+  if (location.search === '?auto') {
+    await fetch('/result', {method:'POST', body:JSON.stringify(report)});
+  } else {
+    document.querySelector('pre').textContent = report.ok ? report.results.map(r =>
+      r.n.toLocaleString() + ' rows  ·  ' + r.highWater + ' mounted at peak\n' +
+      'Sort median  ' + r.sortMedian.toFixed(2) + ' ms\nScroll update p95  ' + r.scrollP95.toFixed(2) +
+      ' ms\nFrame interval p95  ' + r.intervalP95.toFixed(2) + ' ms\nResize p95  ' + r.resizeP95.toFixed(2) + ' ms'
+    ).join('\n\n') : report.error;
+    document.querySelector('dialog').showModal();
+  }
+}
+$('done').onclick = () => document.querySelector('dialog').close();
+$('run').onclick = run;
+if (location.search === '?auto' || location.hash === '#run') run();
+else reset(1000000);
+</script>
+</html>

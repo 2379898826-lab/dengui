@@ -499,9 +499,7 @@ fn parse_colors(root : Map[String, Json]) -> Result[Array[ColorGroup], String] {
         Some(True) => true
         Some(False) => false
         _ =>
-          return Err(
-            "\{ctx}.platform_contrast_acknowledged must be a boolean",
-          )
+          return Err("\{ctx}.platform_contrast_acknowledged must be a boolean")
       }
       tokens.push({
         name,

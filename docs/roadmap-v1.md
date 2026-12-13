@@ -1,63 +1,62 @@
-# Dengui Roadmap to 1.0
+# Road to Dengui 1.0
 
-Dengui 1.0 is a **pure MoonBit Application Core** (`Model`, `update`, correlated `Effect`s, declarative `Sub`s, `Environment`, `ViewModel` / `slices`, and agent-native debug/trace/replay) paired with thin, idiomatic native shells (`SwiftUI`, `Jetpack Compose`, `Web DOM`).
+The current release candidate is [0.8.0-rc.1](../moon.mod). It supports
+one MoonBit application across Web, iOS, Android and macOS. The
+[compatibility contract](./api-freeze-v0.8.md) covers the shared ABI, wire
+format and named package interfaces. The semantic UI and project tooling
+continue to evolve.
 
-DX multipliers (`testing/`, schema codegen, `dengui` CLI, Apple SwiftPM) come **early (v0.3)** so every subsequent platform and real-app vertical slice moves faster.
+## What works now
 
-## Explicit Non-Goals for 1.0
+| Area | Evidence |
+| --- | --- |
+| Shared pages | [Reading Journal](./semantic-ui.md#run-one-screen-on-four-platforms), [adaptive navigation](./semantic-ui.md#adaptive-navigation), [sheet and split layouts](./semantic-ui.md#open-details-from-any-row) |
+| Native interaction | [Forms and multiline editing](./semantic-ui.md#controlled-text-fields), [large text and motion preferences](./projects.md#text-size-motion-and-safe-areas), [translations](./i18n.md#typed-messages-in-one-shared-view) |
+| Application state | [Incremental slices](../core/README.mbt.md), [typed local storage](../core/README.mbt.md#store-part-of-a-model), [reconnect logic](../realtime/), [checkpoint replay](./agent-native-v2.md#commands) |
+| Agent workflows | [Discover actions](./projects.md#discover-available-actions), [advance virtual time](./agent-native-v2.md#virtual-time), [test a restart](./agent-native-v2.md#cold-restart) |
+| Delivery | [Project builds](./projects.md#build-outputs), [rendered windows](./projects.md#verify-several-windows), [coverage gates](../.github/workflows/ci.yml), [FFI ownership audit](../scripts/verify_ffi_asan.sh) |
 
-- Reintroducing a cross-platform widget-tree mirror or custom layout engine
-- Reimplementing native controls, gestures, text selection, Liquid Glass, or Material 3
-- Exposing `DebugServer` in production release binaries
+## Remaining release checks
 
-## Milestones
+- Review the public UI, driver and CLI interfaces against real application
+  upgrades. Document incompatible changes and a migration path before a
+  stable release.
+- Exercise input methods, hardware keyboards, screen readers, rotation,
+  backgrounding and process termination on physical devices. Emulator and
+  simulator results apply to their own environments.
+- Validate signed distribution and upgrades for Apple and Android packages,
+  plus published Web assets in an existing application.
+- Run the application-level checks below. Keep the 80% package coverage
+  gates and extend them as new stable packages are added.
 
-### v0.2 (Done) — Pivot & Madolumo-Ready Core
-- Pure `core/` + 6-symbol `bridge/` (`deng_setup`, `deng_snapshot`, `deng_dispatch`, `deng_resolve`, `deng_set_env`, `deng_debug`)
-- Correlated outbound `Effect`s (`storage.*`, `timer.after`, `clipboard.write`, `http.request`, `db.*`, `ws.send`, `haptic.impact`) + `Effect::map` / `UpdateResult::map`
-- Declarative `Sub`s (`ws`, `interval`, `network`) reconciled by key
-- Named `view_slices` + `changed_slices`
-- macOS SwiftUI, iOS Simulator (`DenguiCore.xcframework`), and Web shells
-- Madolumo-pattern `demos/chat_realtime` vertical core
+## Design boundaries
 
-### v0.3 (Done) — DX & Scaling Foundations
-- **Slice-delta wire payloads (`StepResult.slices`)**: transmit only changed slices instead of re-sending unchanged subtrees
-- **One-shot effect cancellation (`effect_cancel(id)` / `cancelled_effects`)**: abort stale `http.request` / `timer.after` tasks on navigation or sign-out
-- **Headless virtual-clock test harness (`testing/`)**: `TestApp::start`, `resolve_storage_get`, `resolve_db_query`, `emit_sub`, `advance_ms`, slice & path assertions
-- **Schema → MoonBit / Swift / TypeScript codegen (`codegen/`)**: single JSON schema driving typed ViewModels, Events, and decoders
-- **Unified `dengui` CLI (`scripts/cmd/dengui`)**: `new`, `build`, `codegen`, `smoke`
-- **Apple SwiftPM package (`hosts/apple/Package.swift`) + `PrivacyInfo.xcprivacy`**
+Applications own the model, events and responsive decisions. The hosts
+provide platform controls, text editing, accessibility and scrolling.
+A new shared capability should be usable in an independent
+[single-file application](./projects.md#single-file-apps) and testable
+through the same [inspection commands](./projects.md#inspect-or-replay-a-flow).
+Production builds keep the local debug server disabled.
 
-### v0.4 (Done) — Performance, Expressiveness & Quality
-- **Zero redundant serialization & atomic batching**: omit unchanged `view_model` on the wire (`StepResult.changed`), add `Core::dispatch_batch` + JSON array batches with atomic decode rollback, and prune self-cancelled effects before leaving MoonBit
-- **Fine-grained slice reactivity**: `DengCore.slice(_:initial:) -> SliceBox<S>` in SwiftUI and `subscribeSlice(key, fn)` in Web DOM so screens re-render only on their subscribed slice
-- **Expressive reducer & effect combinators**: semantic keyed effects (`Effect::with_key`, `effect_cancel_key`, `effect_debounce`), fluent `UpdateResult` combinators (`and_effect`, `and_then`, `when`, `map_model`, `map_event`), and composable `scope_update` + `prefix_key`
-- **Property-based & benchmark quality gates**: QuickCheck state-machine, slice/sub equivalence, algebraic law, virtual-clock, and codegen fuzzer suites across `core`, `testing`, and `codegen`, plus `moon bench` native/JS benchmarks (`core/bench_test.mbt`)
+## Scope of performance comparisons
 
-### v0.5 (Done) — Production Runtime Hardening
-- Strict FIFO event serialization / re-entrancy queue in `DengCore` (Swift & JS)
-- SQLite `db.batch` transactions + `db.migrate` (`PRAGMA user_version`) across MoonBit, `testing`, and Apple hosts
-- Shared `HTTPCookieStorage` / `credentials: "include"` across HTTP and WebSocket
-- Reusable pure MoonBit `realtime` (`dengui/realtime`) state machine with keyed liveness timeout and capped exponential backoff
-- File-handle & streaming binary effects (`file.stat`, `file.delete`, `file.copy`, `http.upload`, `http.download`)
-- Targeted `moon prove` invariant kernel plan retained for v1.0 once Why3/Z3 solvers are provisioned in CI
+Use [NSH](https://nsh.dev/docs/platforms/) as the sole external performance
+baseline. The orders workload has results for [Web](./gui-bench.md#web-orders),
+[Android](./gui-bench.md#android-orders) and [iOS](./gui-bench.md#ios-orders).
+Each result applies to its stated backend, device and workload. Use
+[Exact](https://github.com/expo/exact), [Rune](https://github.com/anomalyco/rune)
+and [NitroUI](https://nitro-ui.com/docs) for API and design ideas.
 
-### v0.6 (Done) — Madolumo iOS + Web Vertical Slice
-- Madolumo Chat vertical slice (`demos/chat_realtime` + `demos/chat_realtime/app/` + `schema.json`) composed with `dengui/realtime`, `db.migrate`, and `scope_update`
-- Thin Apple host plugins ([HostPlugins.swift](../hosts/apple/HostPlugins.swift)) for Apple Sign-In, Google Sign-In, PhotosPicker, and StoreKit without changing the 6-symbol ABI
-- Scoped `SliceBox` iOS app ([ChatApp.swift](../hosts/ios/ChatApp.swift) + `build-chat-sim.sh`) and Web DOM slice app ([chat.html](../hosts/web/chat.html) + [chat.js](../hosts/web/chat.js))
+## Longer-term product checks
 
-### v0.7 (Done) — Android Compose Host + AAR + Kotlin Codegen
-- Thread-safe 6-symbol UTF-16 JNI bridge ([deng_jni_bridge.c](../hosts/android/jni/deng_jni_bridge.c)) + `:dengui-android` AAR library (`dist/android/dengui-android.aar`)
-- Full Android `EffectRuntime` & `SubscriptionRuntime` (`SharedPreferences`, `SQLiteDatabase` batch/migrate, `OkHttpClient` shared `CookieJar`, `ConnectivityManager`, coroutines)
-- Kotlin codegen target (`codegen/emit_kotlin.mbt`, `dengui codegen --kotlin`) + Material 3 Jetpack Compose Todo app verified live on Android 16 emulator via `agent_smoke --connect`
+| Question | Workload | Evidence |
+| --- | --- | --- |
+| How quickly can the user see an edit? | Seed 5,000 messages in 100 conversations. Edit a draft, switch conversations and append a 100-message burst. | Release input-to-present p50, p95 and p99, dropped frames, peak memory and cold start on matching hardware. Report core-only numbers separately. |
+| Does state remain correct? | Reorder replies, replace a timed request, background and reconnect, then replay a checkpoint. | Matching rendered content, effect and subscription counts, no stale updates, deterministic replay. |
+| Can an agent diagnose and fix a regression? | Start from a clean checkout, find a broken composer state, patch it and prove the fix headlessly. | Same agent, prompt and tool budget. Report completion rate, tool calls, elapsed time and failing traces over repeated trials. |
+| What can the application express? | Implement chat, a localized settings form and a modal confirmation with screen-reader support and large text. | Working interactions, accessibility checks, platform-specific code and manual escape hatches. Exclude generated code from hand-authored line counts. |
 
-### v0.8 (RC) (Done) — Performance, Security & API Freeze
-- 5,000-message chat + 100-conversation inbox benchmarks (`core/bench_scale_test.mbt` + [benchmarks-v0.8.md](./benchmarks-v0.8.md))
-- C-FFI UTF-16 refcount & AddressSanitizer audit ([verify_ffi_asan.sh](../scripts/verify_ffi_asan.sh)) + compile-time `#if DEBUG || DENGUI_ENABLE_DEBUG_SERVER` gating on `DebugServer`
-- Full Linux + macOS CI matrix ([ci.yml](../.github/workflows/ci.yml)) and SemVer API freeze specification ([api-freeze-v0.8.md](./api-freeze-v0.8.md))
-
-### v1.0 — Stable Release
-- Frozen 6-symbol ABI + `StepResult` wire schema + standard effect/subscription contracts
-- Production-ready packages across Apple (SwiftPM + multi-slice XCFramework), Android (AAR), and Web (ESM)
-- `>= 80%` test coverage across all packages, executable `README.mbt.md` docs, and verified Madolumo vertical slice
+Keep fixture generation outside timed sections. Publish the exact revisions,
+warmup policy, sample counts, raw timings and correctness assertions alongside
+each result. Record missing capabilities explicitly. Physical-device
+measurements, compositor timing and the matched chat workload remain open.

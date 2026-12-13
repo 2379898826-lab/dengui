@@ -105,7 +105,7 @@ DEP_AS="$(find "$BUILD_ROOT" -name '*.a' ! -name 'libruntime.a' 2>/dev/null | tr
 
 echo "== linking libdeng_core.so ($ABI) =="
 "$CLANG" -fPIC -O2 -c hosts/android/jni/deng_jni_bridge.c -o "$OUT/obj/deng_jni_bridge.o"
-"$CLANG" -shared -O2 -o "$OUT/lib/$ABI/libdeng_core.so" \
+"$CLANG" -shared -O2 @hosts/android/jni/clang-link.flags -o "$OUT/lib/$ABI/libdeng_core.so" \
   "$OUT/obj/deng_jni_bridge.o" \
   $LINK_OBJS \
   -Wl,--start-group $DEP_AS "$RT_A" -Wl,--end-group \

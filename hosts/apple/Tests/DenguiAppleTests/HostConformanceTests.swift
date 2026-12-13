@@ -1,3 +1,4 @@
+import Combine
 import CryptoKit
 import Darwin
 import Foundation
@@ -184,6 +185,32 @@ final class HostConformanceTests: XCTestCase {
     XCTAssertTrue(types.contains("open"), "expected open event after handshake: \(types)")
   }
 
+  @MainActor
+  func testLocalScreenLeavesServicesIdleAndConcurrentFirstUseSharesSession() async {
+    let core = DengCore<JSONValue>(initial: .null)
+    let effects = core.effectRuntime
+    let subscriptions = core.subscriptionRuntime
+    XCTAssertFalse(effects.database.initialized)
+    XCTAssertFalse(effects.network.initialized)
+    let sessions = await withTaskGroup(of: ObjectIdentifier.self) { group in
+      for i in 0..<16 {
+        group.addTask {
+          ObjectIdentifier(i.isMultiple(of: 2) ? effects.session : subscriptions.session)
+        }
+      }
+      var identities = Set<ObjectIdentifier>()
+      for await identity in group { identities.insert(identity) }
+      return identities
+    }
+    XCTAssertEqual(sessions.count, 1)
+    XCTAssertTrue(effects.network.initialized)
+    XCTAssertFalse(effects.database.initialized)
+    let custom = URLSession(configuration: .ephemeral)
+    defer { custom.invalidateAndCancel() }
+    XCTAssertTrue(EffectRuntime(session: custom).session === custom)
+    XCTAssertTrue(SubscriptionRuntime(session: custom).session === custom)
+  }
+
   func testEffectRuntimeUnhandledKindAndSQLiteMigrateQuery() async {
     let dbURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("dengui-conformance-\(UUID().uuidString).sqlite")
@@ -194,6 +221,8 @@ final class HostConformanceTests: XCTestCase {
       EffectRequestModel(id: 1, kind: "no.such.effect", payload: .object([:]), expectsResult: true)
     )
     XCTAssertEqual(unhandled["ok"], .bool(false))
+    XCTAssertFalse(runtime.network.initialized)
+    XCTAssertFalse(runtime.database.initialized)
 
     let migrated = await runtime.run(
       EffectRequestModel(
@@ -214,6 +243,8 @@ final class HostConformanceTests: XCTestCase {
       )
     )
     XCTAssertEqual(migrated["ok"], .bool(true))
+    XCTAssertTrue(runtime.database.initialized)
+    XCTAssertFalse(runtime.network.initialized)
 
     let queried = await runtime.run(
       EffectRequestModel(
@@ -225,6 +256,125 @@ final class HostConformanceTests: XCTestCase {
     )
     XCTAssertEqual(queried["ok"], .bool(true))
     XCTAssertEqual(queried["rows"]?.arrayValue?.count, 1)
+  }
+
+  @MainActor
+  func testBridgeSnapshotsPreserveTypesAndLateSubscribers() throws {
+    let core = DengCore<JSONValue>(initial: .null)
+    let reference = DengCore<JSONValue>(initial: .null)
+    let padding = String(repeating: "月🌗", count: 256)
+    let flags = core.slice("flags", initial: [Bool]())
+    let numbers = core.slice("numbers", initial: [Double]())
+    for (index, literal) in ["0.125", "1.234567890123456789", "9007199254740993", "2.5e-30"].enumerated() {
+      let step = #"{"rev":\#(index + 1),"changed":true,"slices":{"flags":[true,false],"numbers":[0,1,-5,\#(literal)],"a.b":{"empty":[],"inner":[{},null,"\#(padding)"]}},"effects":[],"pending_effects":0}"#
+      XCTAssertGreaterThan(step.utf8.count, 1024)
+      core.applyBridgeStepJSON(step)
+      reference.applyStepJSON(step)
+      XCTAssertEqual(core.slices, reference.slices)
+      XCTAssertEqual(flags.value, [true, false])
+      XCTAssertEqual(numbers.value, [0, 1, -5, try XCTUnwrap(Double(literal))])
+      XCTAssertEqual(core.slices["numbers"], .array(numbers.value.map { .number($0) }))
+      XCTAssertEqual(core.slice("a.b", initial: JSONValue.null).value, reference.slices["a.b"])
+    }
+    core.applyBridgeStepJSON(#"{"rev":5,"changed":true,"slices":{"flags":null,"padding":"\#(padding)"},"effects":[],"pending_effects":0}"#)
+    XCTAssertNil(core.slices["flags"])
+    XCTAssertEqual(flags.value, [])
+    XCTAssertEqual(core.slices["numbers"], reference.slices["numbers"])
+    XCTAssertNil(core.lastDecodeError)
+  }
+
+  @MainActor
+  func testLargeBridgeStepIsAtomicAndObserverFailuresStayLocal() {
+    let core = DengCore<JSONValue>(initial: .null)
+    let padding = String(repeating: "x", count: 2048)
+    let count = core.slice("count", initial: 0)
+    let broken = core.slice("count", initial: "fallback")
+    let payload = #""slices":{"count":42,"padding":"\#(padding)"}"#
+    core.applyBridgeStepJSON(#"{"rev":1,"changed":true,\#(payload),"effects":false,"pending_effects":0}"#)
+    XCTAssertEqual(core.rev, 0)
+    XCTAssertEqual(count.value, 0)
+    XCTAssertTrue(core.slices.isEmpty)
+    var late: SliceBox<Int>?
+    let revision = core.$rev.dropFirst().sink { _ in late = core.slice("count", initial: -1) }
+    defer { revision.cancel() }
+    core.applyBridgeStepJSON(#"{"rev":2,"changed":true,\#(payload),"effects":[],"pending_effects":0}"#)
+    XCTAssertEqual(core.rev, 2)
+    XCTAssertEqual(late?.value, 42)
+    XCTAssertEqual(count.value, 42)
+    XCTAssertEqual(broken.value, "fallback")
+    XCTAssertEqual(core.slices["padding"], .string(padding))
+  }
+
+  @MainActor
+  func testSliceSubscribedDuringRevisionDeliveryGetsIncomingValue() {
+    let core = DengCore<JSONValue>(initial: .null)
+    var box: SliceBox<String>?
+    let subscription = core.$rev.dropFirst().sink { _ in
+      box = core.slice("route", initial: "home")
+    }
+    defer { subscription.cancel() }
+    core.applyStepJSON(#"{"rev":1,"changed":true,"slices":{"route":"chat"},"effects":[],"pending_effects":0}"#)
+    XCTAssertEqual(box?.value, "chat")
+    core.applyStepJSON(#"{"rev":2,"changed":true,"slices":{"route":null},"effects":[],"pending_effects":0}"#)
+    XCTAssertEqual(box?.value, "home")
+  }
+
+  @MainActor
+  func testTypedSlicesValidateBeforePublishingAndIsolateFailures() {
+    let core = DengCore<JSONValue>(initial: .null)
+    let numbers = core.slice("a.b", initial: [Int]())
+    let strings = core.slice("a.b", initial: ["fallback"])
+    let other = core.slice("flag", initial: false)
+    core.applyStepJSON(#"{"rev":1,"changed":true,"slices":{"a.b":[1,2],"flag":true},"effects":"invalid","pending_effects":0}"#)
+    XCTAssertEqual(core.rev, 0)
+    XCTAssertTrue(core.slices.isEmpty)
+    XCTAssertTrue(numbers.value.isEmpty)
+    XCTAssertFalse(other.value)
+    core.applyStepJSON(#"{"step":{"rev":2,"changed":false,"slices":{"a.b":[1,2],"flag":true},"effects":[],"pending_effects":0}}"#, debug: true)
+    XCTAssertEqual(numbers.value, [1, 2])
+    XCTAssertEqual(strings.value, ["fallback"])
+    XCTAssertTrue(other.value)
+    XCTAssertEqual(core.slices["a.b"], .array([.number(1), .number(2)]))
+    core.applyStepJSON(#"{"step":null}"#, debug: true)
+    core.applyStepJSON(#"{"ok":true}"#, debug: true)
+    XCTAssertEqual(core.rev, 2)
+    core.applyStepJSON(#"{"rev":3,"changed":false,"slices":{"a.b":["ok"]},"effects":[],"pending_effects":0}"#)
+    XCTAssertEqual(numbers.value, [1, 2])
+    XCTAssertEqual(strings.value, ["ok"])
+  }
+
+  @MainActor
+  func testReleasedObserverDoesNotDecodeAnIncompatibleSlice() {
+    let core = DengCore<JSONValue>(initial: .null)
+    weak var released: SliceBox<Int>?
+    do {
+      let temporary = core.slice("route", initial: 0)
+      released = temporary
+      XCTAssertEqual(temporary.value, 0)
+    }
+    XCTAssertNil(released)
+    let route = core.slice("route", initial: "")
+    core.applyStepJSON(#"{"rev":1,"changed":true,"slices":{"route":"home"},"effects":[],"pending_effects":0}"#)
+    XCTAssertEqual(route.value, "home")
+    XCTAssertNil(core.lastDecodeError)
+  }
+
+  @MainActor
+  func testDeletedSlicesResetEachObserverAndAllowReinsertion() {
+    let core = DengCore<JSONValue>(initial: .null)
+    let first = core.slice("route", initial: "home")
+    core.applyStepJSON(#"{"rev":1,"changed":true,"slices":{"route":"settings"},"effects":[],"pending_effects":0}"#)
+    let second = core.slice("route", initial: "inbox")
+    XCTAssertEqual(first.value, "settings")
+    XCTAssertEqual(second.value, "settings")
+    core.applyStepJSON(#"{"rev":2,"changed":true,"slices":{"route":null},"effects":[],"pending_effects":0}"#)
+    XCTAssertNil(core.slices["route"])
+    XCTAssertEqual(first.value, "home")
+    XCTAssertEqual(second.value, "inbox")
+    XCTAssertNil(core.lastDecodeError)
+    core.applyStepJSON(#"{"rev":3,"changed":true,"slices":{"route":"chat"},"effects":[],"pending_effects":0}"#)
+    XCTAssertEqual(first.value, "chat")
+    XCTAssertEqual(second.value, "chat")
   }
 
   @MainActor

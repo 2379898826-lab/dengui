@@ -1,0 +1,51 @@
+[
+  {
+    "cmd": "rows", "offset": 999999, "limit": 1,
+    "expect": { "generation": 1, "total": 1000000, "items": [{ "id": "message-999999" }] }
+  },
+  {
+    "cmd": "activate_row", "key": "messages", "index": 999999, "id": "message-999999",
+    "generation": 1, "rev": "current",
+    "expect": { "sheet": "detail-999999", "row_source": "lines" }
+  },
+  {
+    "cmd": "rows", "limit": 1,
+    "expect": { "items": [{ "label": { "text": "Part 1 of message 1000000" } }] }
+  },
+  {
+    "cmd": "viewport", "width": 804, "height": 710, "rev": "current",
+    "expect": { "split": true, "page_row_source": "messages", "selected_row": "message-999999" }
+  },
+  {
+    "cmd": "layout",
+    "expect": { "pane_width": 392, "groups": [{ "columns": 1 }] }
+  },
+  {
+    "cmd": "rows", "key": "messages", "offset": 999999, "limit": 1,
+    "expect": { "generation": 1, "items": [{ "id": "message-999999", "selected": true }] }
+  },
+  {
+    "cmd": "activate_row", "key": "messages", "index": 3, "id": "message-3",
+    "generation": 1, "rev": "current",
+    "expect": { "split": true, "sheet": "detail-3", "selected_row": "message-3" }
+  },
+  {
+    "cmd": "viewport", "width": 803, "rev": "current",
+    "expect": { "sheet": "detail-3", "row_source": "lines" }
+  },
+  {
+    "cmd": "dismiss", "rev": "current",
+    "expect": { "sheet": null, "row_source": "messages" }
+  },
+  {
+    "cmd": "activate_row", "key": "messages", "index": 1, "id": "message-1",
+    "generation": 1, "rev": "current", "expect": { "sheet": "detail-1" }
+  },
+  {
+    "cmd": "activate", "id": "save", "rev": "current", "expect": { "sheet": null }
+  },
+  {
+    "cmd": "content", "limit": 1,
+    "expect": { "items": [{ "item": { "title": { "text": "Saved 1" }, "value": { "text": "Closed 1" } } }] }
+  }
+]

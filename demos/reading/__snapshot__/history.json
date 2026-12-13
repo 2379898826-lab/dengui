@@ -1,0 +1,1060 @@
+{
+  "screen": {
+    "id": "journal",
+    "title": {
+      "kind": "literal",
+      "text": "Reading journal"
+    },
+    "title_mode": "large",
+    "sections": [
+      {
+        "id": "summary",
+        "header": null,
+        "footer": null,
+        "items": [
+          {
+            "kind": "hero",
+            "hero": {
+              "id": "reading",
+              "title": {
+                "kind": "literal",
+                "text": "30000 pages"
+              },
+              "subtitle": {
+                "kind": "literal",
+                "text": "Goal reached"
+              },
+              "mono_detail": null,
+              "avatar_seed": null,
+              "icon": "sparkles",
+              "primary_action": {
+                "id": "log",
+                "label": {
+                  "kind": "literal",
+                  "text": "Log 10 pages"
+                },
+                "icon": null,
+                "role": "primary",
+                "disabled": false,
+                "action": {
+                  "event_json": {
+                    "event": "Log"
+                  },
+                  "open_sheet": null,
+                  "dismiss_sheet": false,
+                  "confirm": null
+                }
+              },
+              "secondary_action": {
+                "id": "show_history",
+                "label": {
+                  "kind": "literal",
+                  "text": "History"
+                },
+                "icon": null,
+                "role": "secondary",
+                "disabled": false,
+                "action": {
+                  "event_json": null,
+                  "open_sheet": "history",
+                  "dismiss_sheet": false,
+                  "confirm": null
+                }
+              }
+            }
+          },
+          {
+            "kind": "metric_strip",
+            "id": "stats",
+            "items": [
+              {
+                "label": {
+                  "kind": "literal",
+                  "text": "Goal"
+                },
+                "value": {
+                  "kind": "literal",
+                  "text": "30 pages"
+                }
+              },
+              {
+                "label": {
+                  "kind": "literal",
+                  "text": "Entries"
+                },
+                "value": {
+                  "kind": "literal",
+                  "text": "3000"
+                }
+              },
+              {
+                "label": {
+                  "kind": "literal",
+                  "text": "Progress"
+                },
+                "value": {
+                  "kind": "literal",
+                  "text": "100000%"
+                }
+              }
+            ]
+          },
+          {
+            "kind": "banner",
+            "banner": {
+              "id": "last",
+              "text": {
+                "kind": "literal",
+                "text": "Added 15 pages"
+              },
+              "tone": "positive",
+              "icon": "check",
+              "retry_action": {
+                "event_json": {
+                  "event": "Undo"
+                },
+                "open_sheet": null,
+                "dismiss_sheet": false,
+                "confirm": null
+              },
+              "retry_label": {
+                "kind": "literal",
+                "text": "Undo"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "settings",
+        "header": {
+          "kind": "literal",
+          "text": "Preferences"
+        },
+        "footer": {
+          "kind": "literal",
+          "text": "Entries last until you close or reload this demo."
+        },
+        "items": [
+          {
+            "kind": "picker",
+            "id": "goal",
+            "title": {
+              "kind": "literal",
+              "text": "Page goal"
+            },
+            "style": "segmented",
+            "selected": "30",
+            "options": [
+              {
+                "value": "20",
+                "label": {
+                  "kind": "literal",
+                  "text": "20 pages"
+                },
+                "action": {
+                  "event_json": {
+                    "event": [
+                      "SetGoal",
+                      "Twenty"
+                    ]
+                  },
+                  "open_sheet": null,
+                  "dismiss_sheet": false,
+                  "confirm": null
+                }
+              },
+              {
+                "value": "30",
+                "label": {
+                  "kind": "literal",
+                  "text": "30 pages"
+                },
+                "action": {
+                  "event_json": {
+                    "event": [
+                      "SetGoal",
+                      "Thirty"
+                    ]
+                  },
+                  "open_sheet": null,
+                  "dismiss_sheet": false,
+                  "confirm": null
+                }
+              },
+              {
+                "value": "50",
+                "label": {
+                  "kind": "literal",
+                  "text": "50 pages"
+                },
+                "action": {
+                  "event_json": {
+                    "event": [
+                      "SetGoal",
+                      "Fifty"
+                    ]
+                  },
+                  "open_sheet": null,
+                  "dismiss_sheet": false,
+                  "confirm": null
+                }
+              }
+            ]
+          },
+          {
+            "kind": "picker",
+            "id": "increment",
+            "title": {
+              "kind": "literal",
+              "text": "Pages per entry"
+            },
+            "style": "menu",
+            "selected": "10",
+            "options": [
+              {
+                "value": "5",
+                "label": {
+                  "kind": "literal",
+                  "text": "5 pages"
+                },
+                "action": {
+                  "event_json": {
+                    "event": [
+                      "SetIncrement",
+                      "Five"
+                    ]
+                  },
+                  "open_sheet": null,
+                  "dismiss_sheet": false,
+                  "confirm": null
+                }
+              },
+              {
+                "value": "10",
+                "label": {
+                  "kind": "literal",
+                  "text": "10 pages"
+                },
+                "action": {
+                  "event_json": {
+                    "event": [
+                      "SetIncrement",
+                      "Ten"
+                    ]
+                  },
+                  "open_sheet": null,
+                  "dismiss_sheet": false,
+                  "confirm": null
+                }
+              },
+              {
+                "value": "20",
+                "label": {
+                  "kind": "literal",
+                  "text": "20 pages"
+                },
+                "action": {
+                  "event_json": {
+                    "event": [
+                      "SetIncrement",
+                      "Twenty"
+                    ]
+                  },
+                  "open_sheet": null,
+                  "dismiss_sheet": false,
+                  "confirm": null
+                }
+              }
+            ]
+          },
+          {
+            "kind": "toggle",
+            "id": "progress",
+            "title": {
+              "kind": "literal",
+              "text": "Show statistics"
+            },
+            "subtitle": null,
+            "checked": true,
+            "action": {
+              "event_json": {
+                "event": "ToggleProgress"
+              },
+              "open_sheet": null,
+              "dismiss_sheet": false,
+              "confirm": null
+            }
+          },
+          {
+            "kind": "action_row",
+            "id": "entries",
+            "title": {
+              "kind": "literal",
+              "text": "Reading history"
+            },
+            "subtitle": null,
+            "value": null,
+            "icon": "clock",
+            "avatar_seed": null,
+            "tone": "default",
+            "accessory": {
+              "kind": "badge",
+              "text": {
+                "kind": "literal",
+                "text": "3000"
+              }
+            },
+            "disabled": false,
+            "action": {
+              "event_json": null,
+              "open_sheet": "history",
+              "dismiss_sheet": false,
+              "confirm": null
+            }
+          }
+        ]
+      },
+      {
+        "id": "recent",
+        "header": {
+          "kind": "literal",
+          "text": "Recent entries"
+        },
+        "footer": null,
+        "items": [
+          {
+            "kind": "row",
+            "id": "entry-3000",
+            "title": {
+              "kind": "literal",
+              "text": "Entry 3000"
+            },
+            "subtitle": null,
+            "value": {
+              "kind": "literal",
+              "text": "+15 pages"
+            },
+            "icon": "check",
+            "avatar_seed": null,
+            "tone": "default"
+          },
+          {
+            "kind": "row",
+            "id": "entry-2999",
+            "title": {
+              "kind": "literal",
+              "text": "Entry 2999"
+            },
+            "subtitle": null,
+            "value": {
+              "kind": "literal",
+              "text": "+10 pages"
+            },
+            "icon": "check",
+            "avatar_seed": null,
+            "tone": "default"
+          },
+          {
+            "kind": "row",
+            "id": "entry-2998",
+            "title": {
+              "kind": "literal",
+              "text": "Entry 2998"
+            },
+            "subtitle": null,
+            "value": {
+              "kind": "literal",
+              "text": "+5 pages"
+            },
+            "icon": "check",
+            "avatar_seed": null,
+            "tone": "default"
+          }
+        ]
+      }
+    ],
+    "sheets": [
+      {
+        "id": "history",
+        "title": {
+          "kind": "literal",
+          "text": "Reading history"
+        },
+        "sections": [
+          {
+            "id": "entries",
+            "header": {
+              "kind": "literal",
+              "text": "3000 entries · Tap a row to bookmark"
+            },
+            "footer": null,
+            "items": [
+              {
+                "kind": "button",
+                "button": {
+                  "id": "undo",
+                  "label": {
+                    "kind": "literal",
+                    "text": "Undo last entry"
+                  },
+                  "icon": null,
+                  "role": "secondary",
+                  "disabled": false,
+                  "action": {
+                    "event_json": {
+                      "event": "Undo"
+                    },
+                    "open_sheet": null,
+                    "dismiss_sheet": false,
+                    "confirm": null
+                  }
+                }
+              },
+              {
+                "kind": "button",
+                "button": {
+                  "id": "reset",
+                  "label": {
+                    "kind": "literal",
+                    "text": "Clear history"
+                  },
+                  "icon": null,
+                  "role": "destructive",
+                  "disabled": false,
+                  "action": {
+                    "event_json": {
+                      "event": "Reset"
+                    },
+                    "open_sheet": null,
+                    "dismiss_sheet": true,
+                    "confirm": {
+                      "title": {
+                        "kind": "literal",
+                        "text": "Clear all entries?"
+                      },
+                      "body": {
+                        "kind": "literal",
+                        "text": "This removes 30000 logged pages. Your goal stays the same."
+                      },
+                      "confirm_label": {
+                        "kind": "literal",
+                        "text": "Clear history"
+                      },
+                      "cancel_label": {
+                        "kind": "literal",
+                        "text": "Keep entries"
+                      },
+                      "destructive": true
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "style": {
+      "light": {
+        "page": 15987437,
+        "surface": 16777215,
+        "ink": 1387818,
+        "muted": 5859687,
+        "accent": 1335891,
+        "hero": 1260856,
+        "on_hero": 16776693,
+        "highlight": 15135674
+      },
+      "dark": {
+        "page": 1054743,
+        "surface": 1779751,
+        "ink": 15857134,
+        "muted": 11781313,
+        "accent": 9561549,
+        "hero": 1260856,
+        "on_hero": 16776693,
+        "highlight": 15135674
+      },
+      "inset": 16,
+      "gap": 20,
+      "radius": 20,
+      "min_column": 360,
+      "max_width": 1040,
+      "motion_ms": 220,
+      "serif": true,
+      "rings": true
+    },
+    "layout": [
+      {
+        "count": 2,
+        "columns": 2,
+        "min_column": 360,
+        "motion": {
+          "ms": 220,
+          "curve": "EaseOut",
+          "fade": true,
+          "rise": 6,
+          "scale": 100
+        }
+      },
+      {
+        "count": 1,
+        "columns": 1,
+        "min_column": 360,
+        "motion": {
+          "ms": 180,
+          "curve": "EaseInOut",
+          "fade": true,
+          "rise": 0,
+          "scale": 97
+        }
+      }
+    ],
+    "sheet_rows": {
+      "history": "entries"
+    }
+  },
+  "source": {
+    "count": 3000,
+    "generation": 2
+  },
+  "page": {
+    "ok": true,
+    "rev": 2,
+    "generation": 2,
+    "offset": 0,
+    "total": 3000,
+    "items": [
+      {
+        "kind": "action_row",
+        "id": "entry-3000",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 3000"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+15 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 0,
+              "id": "entry-3000"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2999",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2999"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+10 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 1,
+              "id": "entry-2999"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2998",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2998"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+5 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 2,
+              "id": "entry-2998"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2997",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2997"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+15 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 3,
+              "id": "entry-2997"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2996",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2996"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+10 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 4,
+              "id": "entry-2996"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2995",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2995"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+5 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 5,
+              "id": "entry-2995"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2994",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2994"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+15 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 6,
+              "id": "entry-2994"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2993",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2993"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+10 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 7,
+              "id": "entry-2993"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2992",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2992"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+5 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 8,
+              "id": "entry-2992"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2991",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2991"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+15 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 9,
+              "id": "entry-2991"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2990",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2990"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+10 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 10,
+              "id": "entry-2990"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2989",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2989"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+5 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 11,
+              "id": "entry-2989"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2988",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2988"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+15 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 12,
+              "id": "entry-2988"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2987",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2987"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+10 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 13,
+              "id": "entry-2987"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2986",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2986"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+5 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 14,
+              "id": "entry-2986"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      },
+      {
+        "kind": "action_row",
+        "id": "entry-2985",
+        "title": {
+          "kind": "literal",
+          "text": "Entry 2985"
+        },
+        "subtitle": null,
+        "value": {
+          "kind": "literal",
+          "text": "+15 pages"
+        },
+        "icon": "clock",
+        "avatar_seed": null,
+        "tone": "default",
+        "accessory": {
+          "kind": "none"
+        },
+        "disabled": false,
+        "action": {
+          "event_json": {
+            "$dengui_row": {
+              "key": "entries",
+              "generation": 2,
+              "index": 15,
+              "id": "entry-2985"
+            }
+          },
+          "open_sheet": null,
+          "dismiss_sheet": false,
+          "confirm": null
+        }
+      }
+    ],
+    "next_offset": 16
+  }
+}

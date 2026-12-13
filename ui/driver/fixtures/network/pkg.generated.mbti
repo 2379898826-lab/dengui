@@ -1,0 +1,23 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "dengui/ui/driver/fixtures/network"
+
+import {
+  "dengui/core",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn runtime() -> @core.Core[String, Event]
+
+// Errors
+
+// Types and methods
+#derive(@json.FromJson, @json.ToJson)
+pub(all) enum Event {
+  Reachable(Bool)
+  Stop
+}
+
+// Type aliases
+
+// Traits

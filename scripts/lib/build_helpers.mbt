@@ -107,117 +107,67 @@ fn strip_line_comment(line : String) -> String {
 }
 
 ///|
-/// Extract package import specs from the non-test `import { ... }` block of a `moon.pkg` file.
-/// Preserves aliases such as `"pkg/path" @alias` when present.
+/// Extract runtime imports for the temporary iOS package. Regular imports
+/// retain aliases. Keep conditional blocks intact so MoonBit can resolve the
+/// target predicate itself, including compound expressions and shared aliases.
 pub fn parse_moon_pkg_imports(pkg_text : String) -> Array[String] {
-  let imports : Array[String] = []
-  let lines = pkg_text.split("\n").map(fn(v) { v.to_owned() }).collect()
-  let mut in_import = false
-  for raw_line in lines {
-    let line = strip_line_comment(raw_line).trim().to_owned()
-    if line == "" {
-      continue
-    }
-    if !in_import {
-      if line.has_prefix("import") && line.contains("{") {
-        // Ignore single-line empty `import {}` or capture inline entries if any,
-        // and ignore `import { ... } for "test"` blocks.
-        if line.contains("}") && line.contains("for ") {
+  let out : Array[String] = []
+  let lines = pkg_text
+    .split("\n")
+    .map(v => strip_line_comment(v.to_owned()).trim().to_owned())
+    .filter(v => !v.is_empty())
+    .to_array()
+  let mut attr = ""
+  let mut body = ""
+  let mut inside = false
+  for i, raw in lines {
+    let mut line = raw
+    if !inside {
+      if line.has_prefix("#cfg") || !attr.is_empty() {
+        let prefix = if attr.is_empty() { line } else { attr + " " + line }
+        if prefix.find("import") is Some(idx) {
+          attr = prefix[:idx].trim().to_owned()
+          line = prefix[idx:].to_owned()
+        } else {
+          attr = prefix
           continue
         }
-        in_import = true
-        if line.contains("}") {
-          in_import = false
+      }
+      guard line.has_prefix("import") && line.find("{") is Some(start) else {
+        attr = ""
+        continue
+      }
+      line = line[start + 1:].to_owned()
+      inside = true
+    }
+    guard line.find("}") is Some(end) else {
+      body += line + "\n"
+      continue
+    }
+    body += line[:end].to_owned()
+    let tail = line[end + 1:].trim()
+    let for_test = tail.has_prefix("for") ||
+      (
+        tail.is_empty() &&
+        i + 1 < lines.length() &&
+        lines[i + 1].has_prefix("for")
+      )
+    if !for_test && !body.trim().is_empty() {
+      if attr.is_empty() {
+        for item in body.split(",") {
+          let spec = item.trim()
+          if !spec.is_empty() {
+            out.push(spec.to_owned())
+          }
         }
+      } else {
+        out.push(attr + "\nimport {" + body + "}")
       }
-      continue
     }
-    if line.has_prefix("}") {
-      // Skip `for "test"` / `for "wbtest"` blocks: if the closing brace is followed
-      // by `for `, discard entries collected for this block.
-      if line.contains("for ") {
-        // A non-test import block never ends with `} for "..."`; however if someone
-        // wrote `import {\n  ...\n} for "test"` we don't want those in the wrapper.
-        // We only support removing the current block when it was marked `for "..."`.
-        // Since non-test blocks always precede test blocks, clear only if needed:
-        // actually track block entries separately!
-        ()
-      }
-      in_import = false
-      continue
-    }
+    attr = ""
+    body = ""
+    inside = false
   }
-  // Second pass tracking per-block entries cleanly so `for "test"` blocks are never included.
-  let out : Array[String] = []
-  let mut block : Array[String] = []
-  let mut inside = false
-  for raw_line in lines {
-    let line = strip_line_comment(raw_line).trim().to_owned()
-    if line == "" {
-      continue
-    }
-    if !inside {
-      if line.has_prefix("import") && line.contains("{") {
-        inside = true
-        block = []
-        match line.find("{") {
-          Some(open_idx) => {
-            let rest = line[open_idx + 1:].to_owned()
-            match rest.find("}") {
-              Some(close_idx) => {
-                let inner = rest[:close_idx].trim().to_owned()
-                let tail = rest[close_idx + 1:].trim().to_owned()
-                if inner != "" && !tail.has_prefix("for") {
-                  for item in inner.split(",") {
-                    let clean = item.trim().to_owned()
-                    if clean != "" {
-                      out.push(clean)
-                    }
-                  }
-                }
-                inside = false
-              }
-              None => ()
-            }
-          }
-          None => ()
-        }
-      }
-      continue
-    }
-    match line.find("}") {
-      Some(close_idx) => {
-        let before = line[:close_idx].trim().to_owned()
-        if before != "" {
-          for item in before.split(",") {
-            let clean = item.trim().to_owned()
-            if clean != "" {
-              block.push(clean)
-            }
-          }
-        }
-        let after = line[close_idx + 1:].trim().to_owned()
-        if !after.has_prefix("for") {
-          for entry in block {
-            out.push(entry)
-          }
-        }
-        block = []
-        inside = false
-      }
-      None => {
-        let clean = if line.has_suffix(",") {
-          line[:line.length() - 1].trim().to_owned()
-        } else {
-          line
-        }
-        if clean != "" && clean.has_prefix("\"") {
-          block.push(clean)
-        }
-      }
-    }
-  }
-  ignore(imports)
   out
 }
 
@@ -232,10 +182,13 @@ pub fn render_ios_xcf_moon_pkg(
   mbt_files : Array[String],
 ) -> String {
   let mut out = "import {\n"
+  let conditional = []
   for imp in imports {
     let clean = imp.trim().to_owned()
     if clean != "" {
-      if clean.has_prefix("\"") {
+      if clean.has_prefix("#cfg") {
+        conditional.push(clean)
+      } else if clean.has_prefix("\"") {
         out = out + "  \{clean},\n"
       } else {
         out = out + "  \"\{clean}\",\n"
@@ -243,6 +196,10 @@ pub fn render_ios_xcf_moon_pkg(
     }
   }
   out = out + "}\n\n"
+  for block in conditional {
+    out += block + "\n\n"
+  }
+  out += "supported_targets = \"native\"\n"
   out = out + "pkgtype(kind: \"foreign_library\")\n\n"
   out = out + "options(\n"
   out = out + "  link: {\n"

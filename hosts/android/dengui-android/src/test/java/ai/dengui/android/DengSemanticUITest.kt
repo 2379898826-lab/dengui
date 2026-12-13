@@ -1,11 +1,577 @@
 package ai.dengui.android
 
+import androidx.compose.runtime.AbstractApplier
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Composition
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.Dispatchers
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DengSemanticUITest {
+  @Test fun graphicsPreserveSeriesAndRejectInvalidShapes() {
+    val source = java.io.File("../../../ui/driver/fixtures/graphics/__snapshot__/graphics.json").readText()
+    val page = DengUiScreen.fromJson(JSONObject(source))
+    val area = page.sections[0].items[0] as DengUiItem.Graphic
+    val bars = page.sections[1].items[0] as DengUiItem.Graphic
+    assertEquals("visits", area.slotKey(99))
+    assertEquals(14, area.graphic.values?.size)
+    val marker = area.graphic.shapes.last()
+    assertEquals(DengUiGraphic.Kind.Dot, marker.kind)
+    assertEquals(976, marker.points.single().x)
+    assertEquals(82, marker.points.single().y)
+    assertEquals(10, bars.graphic.values?.first())
+    assertEquals(13, bars.graphic.shapes.count { it.kind == DengUiGraphic.Kind.Fill })
+    for (bad in listOf("[1001,60]", "[-1,60]", "[1.5,60]", "[1,2,3]")) {
+      val edited = source.replace("[24,60]", bad)
+      assertTrue(edited != source)
+      assertTrue(runCatching { DengUiScreen.fromJson(JSONObject(edited)) }.isFailure)
+    }
+    val short = source.replace("\"height\":144", "\"height\":48")
+    for ((key, bad) in listOf("\"size\":8" to "\"size\":24", "\"opacity\":15" to "\"opacity\":101",
+      "\"values\":[22" to "\"values\":[2147483648")) {
+      val edited = short.replace(key, bad)
+      assertTrue(edited != short)
+      assertTrue(runCatching { DengUiScreen.fromJson(JSONObject(edited)) }.isFailure)
+    }
+  }
+
+  @Test fun navigationUsesTheMoonBitSectionExactlyOnce() {
+    val source = java.io.File("../../../ui/driver/fixtures/navigation/__snapshot__/navigation.json").readText()
+    val page = DengUiScreen.fromJson(JSONObject(source))
+    val nav = requireNotNull(page.destinations())
+    assertTrue(nav.rail)
+    assertEquals(208, nav.spec.railWidth)
+    assertEquals("today", nav.spec.selected)
+    assertEquals(listOf("today", "saved", "profile"), nav.buttons.map { it.id })
+    assertEquals(DengUiIcon.Bookmark, nav.buttons[1].icon)
+    fun cards(screen: DengUiScreen) = screen.groups(816f, 1f, true).flatMap { it.sections.map { section -> section.id } }
+    assertEquals(listOf("body"), cards(page))
+    val bad = page.copy(navigation = nav.spec.copy(selected = "unknown"))
+    assertEquals(null, bad.destinations())
+    assertEquals(listOf("routes", "body"), cards(bad))
+    val bar = page.copy(navigation = nav.spec.copy(selected = "profile", railWidth = 0))
+    assertEquals(false, bar.destinations()?.rail)
+    assertEquals(listOf("body"), cards(bar))
+    assertEquals(listOf("routes", "body"), cards(page.copy(navigation = null)))
+    for (width in listOf(208.5, "208", 4294967296L)) {
+      val raw = JSONObject(source)
+      raw.getJSONObject("navigation").put("rail_width", width)
+      val malformed = DengUiScreen.fromJson(raw)
+      assertEquals(null, malformed.destinations())
+      assertEquals(listOf("routes", "body"), cards(malformed))
+    }
+  }
+
+  @Test fun responsiveGridMatchesMoonBit() {
+    val json = JSONObject(java.io.File("../../../ui/__snapshot__/grid.json").readText())
+    val page = DengUiScreen.fromJson(json.getJSONObject("page"))
+    val style = requireNotNull(page.style)
+    val samples = json.getJSONArray("cases")
+    assertTrue(samples.length() > 0)
+    for (i in 0 until samples.length()) {
+      val item = samples.getJSONObject(i)
+      val width = item.getDouble("width").toFloat()
+      val scale = item.getDouble("font_scale").toFloat()
+      val groups = page.groups(width, scale, reduceMotion = item.getBoolean("reduce_motion"))
+      assertEquals(2, groups.size)
+      val grid = groups.last()
+      assertEquals("width $width, scale $scale", item.getInt("columns"), grid.columns)
+      assertEquals(item.getInt("ms"), grid.motion?.ms ?: 0)
+      val total = minOf(style.maxWidth.toFloat(), width) - style.inset * 2
+      val measured = (total - style.gap * (grid.columns - 1)) / grid.columns
+      assertEquals(item.getDouble("column_width"), measured.toDouble(), 0.001)
+    }
+  }
+
+  @Test fun progressHasTheSameKnownAndUnknownValuesAsMoonBit() {
+    val source = java.io.File("../../../ui/driver/fixtures/progress/__snapshot__/progress.json").readText()
+    val page = DengUiScreen.fromJson(JSONObject(source))
+    val items = page.sections.single().items
+    val transfer = items[0] as DengUiItem.Progress
+    val queue = items[1] as DengUiItem.Progress
+    assertEquals("transfer", transfer.slotKey(99))
+    assertEquals(.25f, transfer.fraction)
+    assertEquals("25%", transfer.label.resolve { key, _ -> key })
+    assertEquals(null, queue.fraction)
+    val raw = JSONObject(source).getJSONArray("sections").getJSONObject(0).getJSONArray("items").getJSONObject(0)
+    for (invalid in listOf(-1, 5, 1.5, "1", Int.MAX_VALUE.toLong() + 1L)) {
+      raw.put("completed", invalid)
+      assertTrue(runCatching { DengUiItem.fromJson(raw) }.isFailure)
+    }
+    raw.remove("completed")
+    assertTrue(runCatching { DengUiItem.fromJson(raw) }.isFailure)
+  }
+
+  @Test fun modelSheetKeepsTheTypedDismissalAndRejectsAStaleID() {
+    val source = java.io.File("../../../ui/driver/fixtures/__snapshot__/detail.json").readText()
+    val page = DengUiScreen.fromJson(JSONObject(source))
+    assertEquals("detail-3", page.requestedSheet)
+    assertEquals(null, page.inlineDetail)
+    val wide = java.io.File("../../../ui/driver/fixtures/__snapshot__/split.json").readText()
+    val split = DengUiScreen.fromJson(JSONObject(wide))
+    assertEquals("message-3", split.selectedRow)
+    assertEquals(page.requestedSheet, split.inlineDetail)
+    assertEquals(page.presentation?.dismissal, split.presentation?.dismissal)
+    assertEquals(page.sheetRows, split.sheetRows)
+    assertEquals(null, split.copy(sheets = emptyList()).inlineDetail)
+    val malformed = JSONObject(wide)
+    malformed.getJSONObject("presentation").put("split", "true")
+    assertEquals(null, DengUiScreen.fromJson(malformed).requestedSheet)
+    assertEquals("lines", page.sheetRows[page.requestedSheet])
+    assertEquals("""{"event":["Close",3]}""", page.dismissalEvent("detail-3").toString())
+    assertEquals(null, page.dismissalEvent("detail-4"))
+    assertEquals(page, DengUiScreen.fromJson(JSONObject(source)))
+    assertEquals(null, page.copy(sheets = emptyList()).requestedSheet)
+    val broken = JSONObject(source)
+    broken.getJSONObject("presentation").put("on_dismiss", JSONObject())
+    assertEquals(null, DengUiScreen.fromJson(broken).requestedSheet)
+  }
+
+  private fun headlessComposition(recomposer: Recomposer) =
+    Composition(object : AbstractApplier<Unit>(Unit) {
+      override fun insertBottomUp(index: Int, instance: Unit) = Unit
+      override fun insertTopDown(index: Int, instance: Unit) = Unit
+      override fun move(from: Int, to: Int, count: Int) = Unit
+      override fun remove(index: Int, count: Int) = Unit
+      override fun onClear() = Unit
+    }, recomposer)
+
+  @Composable
+  private fun TrackToggle(
+    item: DengUiItem,
+    trigger: (DengUiAction) -> Unit,
+    onCommit: (() -> Unit) -> Unit,
+  ) {
+    SideEffect { onCommit { trigger((item as DengUiItem.Toggle).action) } }
+  }
+
+  @Composable
+  private fun TrackPagedRow(
+    row: DengRowLabel,
+    click: () -> Unit,
+    record: (String, () -> Unit) -> Unit,
+  ) {
+    SideEffect { record(row.id, click) }
+  }
+
+  @Test fun pagedRowsSkipUnchangedBodiesAndFenceDisconnectedActions() {
+    val recomposer = Recomposer(Dispatchers.Unconfined)
+    val composition = headlessComposition(recomposer)
+    val clicks = mutableMapOf<String, () -> Unit>()
+    val commits = mutableListOf<String>()
+    val record: (String, () -> Unit) -> Unit = { id, click -> commits.add(id); clicks[id] = click }
+    val events = mutableListOf<Pair<Int,Int>>()
+    var owner = Any()
+    fun present(version: Int, disabled: Boolean = false, dialog: DengUiConfirm? = null) {
+      composition.setContent {
+        repeat(16) { index ->
+          val label = DengRowLabel("item-$index", DengUiText.Literal("Item $index"), null,
+            null, null, null, DengUiTone.Default,
+            if (index == 3 && version >= 2) DengUiAccessory.Checkmark else DengUiAccessory.Empty,
+            index == 4 && disabled)
+          val click = rememberRowClick(owner, index, label, if (index == 4) dialog else null) {
+            events.add(version to index)
+          }
+          TrackPagedRow(label, click, record)
+        }
+      }
+    }
+    try {
+      present(1)
+      assertEquals(16, commits.size)
+      val first = clicks.getValue("item-0")
+      val before = clicks.getValue("item-3")
+      val enabled = clicks.getValue("item-4")
+      commits.clear()
+      present(2)
+      assertEquals(listOf("item-3"), commits)
+      first()
+      before()
+      clicks.getValue("item-3")()
+      assertEquals(listOf(2 to 0, 2 to 3), events)
+      present(3, disabled = true)
+      enabled()
+      clicks.getValue("item-4")()
+      present(4)
+      val ordinary = clicks.getValue("item-4")
+      present(5, dialog = DengUiConfirm(DengUiText.Literal("Delete?"), null, DengUiText.Literal("OK"), null, true))
+      ordinary()
+      first()
+      assertEquals(listOf(2 to 0, 2 to 3, 5 to 0), events)
+      owner = Any()
+      present(6)
+      first()
+      clicks.getValue("item-0")()
+      assertEquals(listOf(2 to 0, 2 to 3, 5 to 0, 6 to 0), events)
+    } finally {
+      composition.dispose()
+      recomposer.cancel()
+    }
+    clicks.getValue("item-0")()
+    assertEquals(4, events.size)
+  }
+
+  @Test fun equalSnapshotsSkipRowsButUseTheLatestActionHandler() {
+    val recomposer = Recomposer(Dispatchers.Unconfined)
+    val composition = headlessComposition(recomposer)
+    val clicks = mutableListOf<() -> Unit>()
+    val record: (() -> Unit) -> Unit = { clicks.add(it) }
+    val calls = mutableListOf<String>()
+    fun present(owner: String, payload: String): DengUiAction {
+      val action = DengUiAction(JSONObject(payload), null, false, null)
+      val item = DengUiItem.Toggle("flag", DengUiText.Literal("Flag"), null, true, action)
+      composition.setContent {
+        val trigger = rememberActionHandler { calls.add(owner + it.eventJson!!.getJSONArray("args").get(0)) }
+        TrackToggle(item, trigger, record)
+      }
+      return action
+    }
+    try {
+      val first = present("a", """{"args":[1,{"x":null}],"id":2}""")
+      clicks.single()()
+      val next = present("b", """{"id":2,"args":[1,{"x":null}]}""")
+      assertEquals(first, next)
+      assertEquals(first.hashCode(), next.hashCode())
+      clicks.single()()
+      present("c", """{"id":2,"args":[3,{"x":null}]}""")
+      assertEquals(2, clicks.size)
+      clicks.last()()
+      assertEquals(listOf("a1", "b1", "c3"), calls)
+      for (changed in listOf("""[1,{"y":null}]""", """["1",{"x":null}]""",
+        """[{"x":null},1]""", """[1,{}]""", """[1,{"x":"null"}]""")) {
+        assertTrue(first != first.copy(eventJson = JSONObject("""{"id":2,"args":$changed}""")))
+      }
+      assertTrue(first != first.copy(openSheet = "details"))
+      assertTrue(first != first.copy(dismissSheet = true))
+      val dialog = DengUiConfirm(DengUiText.Literal("Confirm"), null, DengUiText.Literal("OK"), null, false)
+      assertTrue(first != first.copy(confirm = dialog))
+      assertTrue(first.copy(confirm = dialog) != first.copy(confirm = dialog.copy(destructive = true)))
+    } finally {
+      composition.dispose()
+      recomposer.cancel()
+    }
+  }
+
+  @Test
+  fun textRevealsAreIndependentAndInterruptWithoutRestarting() {
+    val recomposer = Recomposer(Dispatchers.Unconfined)
+    val composition = headlessComposition(recomposer)
+    val motion = DengUiMotion(180, "EaseOut", true, 0, 100)
+    fun present(t: Long, a: String, b: String, first: Boolean, second: Boolean, scale: Float = 1f) {
+      var result: Pair<Boolean, Boolean>? = null
+      composition.setContent {
+        val x = rememberValueReveal(a, motion, scale) { t }
+        val y = rememberValueReveal(b, motion, scale) { t }
+        SideEffect { result = x to y }
+      }
+      assertEquals("time=$t", first to second, result)
+    }
+    try {
+      present(0, "a", "0", false, false)
+      present(100, "b", "0", true, false)
+      present(200, "c", "1", false, true)
+      present(379, "d", "2", false, false)
+      present(450, "d", "2", false, false)
+      present(559, "e", "2", true, false)
+      present(560, "e", "2", false, false, 0f)
+      present(880, "f", "3", false, false, 0f)
+      present(900, "f", "3", false, false, 2f)
+      present(910, "g", "4", true, true, 2f)
+      present(1269, "h", "4", false, true, 2f)
+      present(1270, "h", "5", false, true, 2f)
+    } finally {
+      composition.dispose()
+      recomposer.cancel()
+    }
+  }
+
+  @Test
+  fun sectionMotionFollowsMoonBitAcrossRealCompositionSlots() {
+    val fixture = JSONObject(java.io.File("../../../ui/__snapshot__/row_motion.json").readText())
+    val group = JSONObject().put("count", 1).put("columns", 1).put("min_column", 240)
+      .put("motion", fixture.getJSONObject("motion"))
+    val motion = DengUiGroup.fromJson(group).motion
+    val samples = fixture.getJSONArray("samples")
+    val recomposer = Recomposer(Dispatchers.Unconfined)
+    val composition = headlessComposition(recomposer)
+    try {
+      for (scale in listOf(1f, 0f)) {
+        repeat(samples.length()) { i ->
+          val sample = samples.getJSONObject(i)
+          val time = sample.getLong("time")
+          val ids = sample.getJSONArray("ids")
+          val rows = List(ids.length()) { index ->
+            val id = ids.getString(index)
+            DengUiItem.Row(id, DengUiText.Literal("$id at $time"), null, null, null, null, DengUiTone.Default)
+          }
+          val section = DengUiSection("updates", null, null, rows)
+          val reveals = mutableListOf<String>()
+          composition.setContent {
+            val order = rememberRowOrder(section, motion, scale) { time }
+            rows.forEachIndexed { index, row ->
+              row.WithItemKey(index) {
+                val reveal = order.entering()
+                if (reveal) SideEffect { reveals.add(row.id) }
+              }
+            }
+          }
+          val expected = sample.getJSONArray("reveal")
+          assertEquals("time=$time scale=$scale",
+            if (scale == 0f) emptyList() else List(expected.length()) { expected.getString(it) }, reveals)
+        }
+      }
+      assertTrue(!motion.shouldReveal(359, 2f))
+      assertTrue(motion.shouldReveal(360, 2f))
+    } finally {
+      composition.dispose()
+      recomposer.cancel()
+    }
+  }
+
+  @Test fun pageAndSheetCanHaveIndependentSources() {
+    val fixture = JSONObject(java.io.File("../../../ui/rows/__snapshot__/inventory.json").readText())
+    val raw = fixture.getJSONObject("screen")
+    assertEquals(null, DengUiScreen.fromJson(raw).rowSource)
+    val page = DengUiScreen.fromJson(raw.put("row_source", "catalog"))
+    assertEquals("catalog", page.rowSource)
+    assertEquals("rows", page.sheetRows.values.single())
+    assertEquals(null, DengUiScreen.fromJson(raw.put("row_source", "")).rowSource)
+    assertEquals(null, DengUiScreen.fromJson(raw.put("row_source", 42)).rowSource)
+  }
+
+  @Test fun multilineEditsUseSeparateEventsAndValidatedLineBounds() {
+    val raw = JSONObject(java.io.File("../../../ui/driver/fixtures/navigation/__snapshot__/fields.json").readText())
+    val note = DengUiScreen.fromJson(raw).sections.last().items.last() as DengUiItem.TextField
+    assertEquals(2, note.minLines)
+    assertEquals(5, note.maxLines)
+    val edit = note.edit("山\r\n月🌙\r")!!.eventJson!!.getJSONObject("\$dengui_text_area")
+    assertEquals("note", edit.getString("id"))
+    assertEquals("山\n月🌙\n", edit.getString("value"))
+    assertEquals(null, note.copy(disabled = true).edit("no"))
+    val field = raw.getJSONArray("sections").getJSONObject(1).getJSONArray("items").getJSONObject(1)
+    for (invalid in listOf(1, 65, 3.5, "4")) {
+      assertTrue(runCatching { DengUiItem.fromJson(field.put("max_lines", invalid)) }.isFailure)
+    }
+  }
+
+  @Test fun textFieldsMatchMoonBitEvents() {
+    val fixture = JSONObject(java.io.File("../../../ui/rows/__snapshot__/inventory.json").readText())
+    val screen = DengUiScreen.fromJson(fixture.getJSONObject("screen"))
+    val fields = screen.sections.single().items.filterIsInstance<DengUiItem.TextField>()
+    assertEquals(2, fields.size)
+    assertEquals("query", fields[0].slotKey(1))
+    assertEquals(DengUiText.Literal("Part name"), fields[0].placeholder)
+    assertEquals(DengUiAction(fixture.getJSONObject("edit"), null, false, null), fields[0].edit("月\r\n光🌙"))
+    assertEquals("北区", fields[1].value)
+    assertEquals(null, fields[1].edit("change"))
+  }
+
+  @Test
+  fun inventoryConfirmationRechecksOneLiveRow() {
+    val file = java.io.File("../../../ui/rows/__snapshot__/inventory.json")
+    val page = JSONObject(file.readText()).getJSONObject("page")
+    val items = page.getJSONArray("items")
+    val first = items.getJSONObject(0)
+    var current = true
+    val limits = mutableListOf<Int>()
+    val cache = DengRowCache("rows", 2, 1, isCurrent = { current }) { start, size, _ ->
+      limits.add(size)
+      val selected = org.json.JSONArray()
+      repeat(size) { selected.put(items.getJSONObject(start + it)) }
+      JSONObject(page.toString()).put("items", selected).put("offset", start)
+    }
+    val row = cache.row(0) as DengUiItem.ActionRow
+    assertEquals(DengUiText.Literal("Remove"), row.action.confirm?.confirmLabel)
+    val pending = DengPendingAction(row.action, cache, 0)
+    assertEquals(listOf(2), limits)
+    assertTrue(pending.matches())
+    assertEquals(listOf(2, 1), limits)
+    assertTrue(!DengPendingAction(row.action, cache, 1).matches())
+    first.put("disabled", true)
+    assertTrue(!pending.matches())
+    first.put("disabled", false)
+    val action = first.getJSONObject("action")
+    val cfg = action.getJSONObject("confirm")
+    for (bad in listOf(JSONObject.NULL, false, JSONObject(cfg.toString()).put("destructive", false),
+      JSONObject(cfg.toString()).put("confirm_label", JSONObject().put("kind", "literal").put("text", " ")))) {
+      action.put("confirm", bad)
+      assertEquals(null, cache.row(0, fresh = true))
+    }
+    action.put("confirm", JSONObject(cfg.toString()).put("body", cfg.getJSONObject("title")))
+    assertTrue(!pending.matches())
+    action.put("confirm", cfg)
+    val reads = limits.size
+    current = false
+    assertTrue(!pending.matches())
+    current = true
+    cache.close()
+    assertTrue(!pending.matches())
+    assertEquals(null, cache.row(0))
+    assertEquals(reads, limits.size)
+  }
+
+  @Test
+  fun onlyInsertedRowsStartANewComposition() {
+    val file = java.io.File("../../../demos/reading/__snapshot__/journal.json")
+    val screen = DengUiScreen.fromJson(JSONObject(file.readText()))
+    val row = screen.sections.last().items.single() as DengUiItem.Row
+    val recomposer = Recomposer(Dispatchers.Unconfined)
+    // Real composition slots, without rendering any Android views.
+    val composition = headlessComposition(recomposer)
+    val seen = mutableMapOf<String, Int>()
+    var starts = 0
+    fun present(head: Int) {
+      composition.setContent {
+        repeat(3) { index ->
+          val item = row.copy(id = "entry-${head - index}")
+          item.WithItemKey(index) {
+            val token = remember { ++starts }
+            SideEffect { seen[item.id] = token }
+          }
+        }
+      }
+    }
+    try {
+      present(3)
+      val initial = seen.toMap()
+      assertEquals(3, starts)
+      present(4)
+      assertEquals(4, starts)
+      assertEquals(initial["entry-3"], seen["entry-3"])
+      assertEquals(initial["entry-2"], seen["entry-2"])
+      present(3)
+      assertEquals(5, starts)
+      assertEquals(initial["entry-3"], seen["entry-3"])
+    } finally {
+      composition.dispose()
+      recomposer.cancel()
+    }
+  }
+
+  @Test
+  fun recentRowsKeepTheirCompositionKeysWhenPrepended() {
+    val file = java.io.File("../../../demos/reading/__snapshot__/journal.json")
+    val screen = DengUiScreen.fromJson(JSONObject(file.readText()))
+    val row = screen.sections.single { it.id == "recent" }.items.single() as DengUiItem.Row
+    val prior = (3 downTo 1).map { row.copy(id = "entry-$it") }
+    val next = listOf(row.copy(id = "entry-4")) + prior.take(2)
+    val previousKeys = prior.mapIndexed { i, item -> item.slotKey(i) }
+    val keys = next.mapIndexed { i, item -> item.slotKey(i) }
+    assertEquals(previousKeys.take(2), keys.drop(1))
+    assertEquals(listOf("entry-4"), keys - previousKeys.toSet())
+    assertEquals(1, DengUiItem.Divider.slotKey(1))
+    assertEquals(2, row.copy(id = "").slotKey(2))
+    assertEquals("2", row.copy(id = "2").slotKey(2))
+    assertEquals("goal", screen.sections[1].items.first().slotKey(7))
+  }
+
+  @Test
+  fun valueAnimationsMatchMoonBitFrames() {
+    val cases = org.json.JSONArray(java.io.File("../../../ui/__snapshot__/motion.json").readText())
+    assertEquals(4, cases.length())
+    repeat(cases.length()) { i ->
+      val example = cases.getJSONObject(i)
+      val group = JSONObject().put("count",1).put("columns",1).put("min_column",240)
+        .put("motion",example.getJSONObject("motion"))
+      val motion = DengUiGroup.fromJson(group).motion
+      val samples = example.getJSONArray("samples")
+      repeat(samples.length()) { j ->
+        val sample = samples.getJSONObject(j)
+        val frame = sample.getJSONObject("frame")
+        val p = if (motion.shouldReveal(null)) motion.easing.transform(sample.getInt("elapsed").toFloat()/motion.ms) else 1f
+        assertEquals(frame.getDouble("progress"), p.toDouble(), 0.001)
+        assertEquals(frame.getDouble("opacity"), motion.opacity(p).toDouble(), 0.001)
+        assertEquals(frame.getDouble("offset_y"), motion.offsetY(p).toDouble(), 0.01)
+        assertEquals(frame.getDouble("scale"), motion.scaleAt(p).toDouble(), 0.001)
+      }
+      assertEquals(example.getJSONObject("burst").getDouble("progress") == 0.0, motion.shouldReveal(100))
+      assertEquals(motion.ms > 0, motion.shouldReveal(motion.ms.toLong()))
+    }
+  }
+
+  @Test
+  fun historyPagesMatchTheMoonBitFixture() {
+    val file = java.io.File("../../../demos/reading/__snapshot__/history.json")
+    val fixture = JSONObject(file.readText())
+    val screen = DengUiScreen.fromJson(fixture.getJSONObject("screen"))
+    assertEquals("entries", screen.sheetRows["history"])
+    val source = fixture.getJSONObject("source")
+    val page = fixture.getJSONObject("page")
+    var requests = 0
+    val cache = DengRowCache("entries", source.getInt("count"), source.getInt("generation")) { _,_,_ ->
+      requests++
+      page
+    }
+    repeat(16) { i ->
+      val row = cache.row(i) as DengUiItem.ActionRow
+      assertEquals("entry-" + (3000-i), row.id)
+      assertEquals(i, row.action.eventJson?.getJSONObject("\$dengui_row")?.getInt("index"))
+    }
+    assertEquals(null, cache.row(-1))
+    assertEquals(null, cache.row(3000))
+    assertEquals(1, requests)
+    assertEquals(null, cache.row(16))
+    val next = DengRowCache("entries", 3000, 3) { _,_,_ -> requests++; page }
+    assertEquals(null, next.row(0))
+    page.put("generation", 3)
+    assertEquals(null, next.row(0))
+    val actions = page.getJSONArray("items")
+    val rows = org.json.JSONArray(List(16) { i ->
+      JSONObject(actions.getJSONObject(i).toString()).apply { put("kind","row"); remove("action") }
+    })
+    page.put("items", rows)
+    assertEquals("entry-3000", (next.row(0) as DengUiItem.Row).id)
+    assertEquals(5, requests)
+    page.put("offset", 2992)
+    assertEquals(null, next.row(2999))
+    page.put("items", org.json.JSONArray(List(8) { rows.getJSONObject(it) }))
+    assertTrue(next.row(2999) != null)
+    page.put("offset", 16).put("items", org.json.JSONArray(List(16) { JSONObject().put("kind","divider") }))
+    assertEquals(null, next.row(16))
+    page.put("generation", 2).put("offset", 0).put("items", actions)
+    assertEquals(null, DengRowCache("different",3000,2) { _,_,_ -> page }.row(0))
+    page.put("items", org.json.JSONArray(List(16) { i -> actions.getJSONObject(15-i) }))
+    assertEquals(null, DengRowCache("entries",3000,2) { _,_,_ -> page }.row(0))
+  }
+
+  @Test
+  fun parsesMoonBitJournalSnapshot() {
+    val file = java.io.File("../../../demos/reading/__snapshot__/journal.json")
+    val screen = DengUiScreen.fromJson(JSONObject(file.readText()))
+    assertEquals("journal", screen.id)
+    val style = requireNotNull(screen.style)
+    assertEquals(220, style.motionMs)
+    assertEquals(1, style.columns(771f, 1f))
+    assertEquals(2, style.columns(772f, 1f))
+    assertEquals(1, style.columns(1024f, 1.5f))
+    val wide = screen.groups(1024f, 1f)
+    assertEquals(listOf(2, 1), wide.map { it.columns })
+    assertEquals(listOf(listOf("summary", "settings"), listOf("recent")), wide.map { it.sections.map { section -> section.id } })
+    assertEquals(6, wide.first().motion?.rise)
+    assertEquals(97, wide.last().motion?.scale)
+    assertEquals("EaseInOut", wide.last().motion?.curve)
+    val compact = screen.groups(1024f, 1.5f, reduceMotion = true)
+    assertEquals(listOf(1, 1), compact.map { it.columns })
+    assertTrue(compact.all { it.motion == null })
+    val invalid = screen.copy(layout = screen.layout?.take(1))
+    assertEquals(screen.sections, invalid.groups(1024f, 1f).flatMap { it.sections })
+    val goal = screen.sections.flatMap { it.items }
+      .filterIsInstance<DengUiItem.Picker>().single { it.id == "goal" }
+    val event = requireNotNull(goal.options.first().action.eventJson).getJSONArray("event")
+    assertEquals(2, event.length())
+    assertEquals("SetGoal", event.getString(0))
+    assertEquals("Twenty", event.getString(1))
+    val reset = screen.sheets.single().sections.last().items.last() as DengUiItem.Button
+    assertEquals("Reset", reset.button.action.eventJson?.getString("event"))
+    assertTrue(reset.button.action.confirm?.destructive == true)
+    assertTrue(reset.button.action.dismissSheet)
+  }
+
   @Test
   fun parsesScreenWithConfirmAndEmbeddedSheet() {
     val raw = """

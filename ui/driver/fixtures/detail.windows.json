@@ -1,0 +1,62 @@
+{
+  "taps": ["message-3"],
+  "expect": {"screen": "inbox", "hidden": ["message-900000"]},
+  "cases": [
+    {
+      "name": "compact",
+      "target": "web",
+      "width": 390,
+      "height": 812,
+      "expect": {"sheet": "detail-3", "split": false, "hidden": ["message-1","message-3"], "enabled": ["save"]}
+    },
+    {
+      "name": "before-split",
+      "target": "web",
+      "width": 803,
+      "height": 710,
+      "dark": true,
+      "expect": {"sheet": "detail-3", "split": false, "hidden": ["message-1"], "enabled": ["save"]}
+    },
+    {
+      "name": "split",
+      "target": "web",
+      "width": 804,
+      "height": 710,
+      "taps": ["message-1"],
+      "expect": {"sheet": "detail-1", "split": true, "left_of": [["message-1","save"]], "visible": ["message-3"], "enabled": ["save"]}
+    },
+    {
+      "name": "landscape",
+      "target": "web",
+      "width": 874,
+      "height": 402,
+      "safe_area": [0,62,21,62],
+      "reduce_motion": true,
+      "expect": {"sheet": "detail-3", "split": false, "hidden": ["message-1"], "enabled": ["save"]}
+    },
+    {
+      "name": "safe-split",
+      "target": "web",
+      "width": 884,
+      "height": 600,
+      "safe_area": [16,52,21,28],
+      "expect": {"sheet": "detail-3", "split": true, "left_of": [["message-1","save"]], "enabled": ["save"]}
+    },
+    {
+      "name": "large-text",
+      "target": "web",
+      "width": 940,
+      "height": 760,
+      "font_scale": 1.5,
+      "expect": {"sheet": "detail-3", "split": false, "hidden": ["message-1"], "enabled": ["save"]}
+    },
+    {
+      "name": "after-save",
+      "target": "web",
+      "width": 390,
+      "height": 812,
+      "taps": ["save"],
+      "expect": {"sheet": null, "split": false, "visible": ["message-1"], "hidden": ["save"]}
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Reading viewport test</title>
+<body style="margin:0">
+<script>
+// Desktop Chrome clamps the outer window size. An iframe gives the test
+// document the requested CSS viewport, including at phone widths.
+const frame = document.createElement('iframe');
+frame.width = Number(new URL(location.href).searchParams.get('width'));
+frame.height = 900;
+frame.style.border = 'none';
+frame.onload = () => {
+  const doc = frame.contentDocument;
+  document.documentElement.dataset.result = doc.documentElement.dataset.result || 'missing';
+  document.body.textContent = doc.body.innerText;
+};
+frame.src = './test.html?width=' + frame.width;
+document.body.append(frame);
+</script>

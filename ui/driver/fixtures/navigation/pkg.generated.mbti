@@ -1,0 +1,44 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "dengui/ui/driver/fixtures/navigation"
+
+import {
+  "dengui/core",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn runtime() -> @core.Core[Model, Event]
+
+// Errors
+
+// Types and methods
+#derive(@json.FromJson, @json.ToJson)
+pub(all) enum Event {
+  Go(Route)
+  Read
+  Dismiss
+  Save
+  Forget
+  Rename(String)
+  Note(String)
+}
+
+#derive(Eq)
+pub struct Model {
+  route : Route
+  saved : Bool
+  reading : Bool
+  name : String
+  note : String
+}
+
+#derive(Eq, @json.FromJson, @json.ToJson)
+pub(all) enum Route {
+  Today
+  Saved
+  Profile
+}
+
+// Type aliases
+
+// Traits

@@ -214,6 +214,7 @@ function defaultEffects(subs) {
 }
 
 export function createDengCore(bundle, options = {}) {
+  const directRows = bundle.deng_web_host?.().readRows;
   let viewModel = null;
   let rev = 0;
   let pendingEffects = 0;
@@ -231,20 +232,17 @@ export function createDengCore(bundle, options = {}) {
       let result;
       try {
         result = fn();
-        while (opQueue.length > 0) {
-          const next = opQueue.shift();
-          next();
+        for (let i = 0; i < opQueue.length; i += 1) {
+          opQueue[i]();
         }
       } finally {
+        opQueue.length = 0;
         isDraining = false;
       }
       return result;
     }
-    let queuedResult = null;
-    opQueue.push(() => {
-      queuedResult = fn();
-    });
-    return queuedResult;
+    opQueue.push(fn);
+    return null;
   }
 
   const subs = createSubscriptions((subId, payload) => {
@@ -333,7 +331,9 @@ export function createDengCore(bundle, options = {}) {
       const subsForKey = sliceListeners.get(key);
       if (!subsForKey) continue;
       for (const listener of subsForKey) {
-        listener(value, { rev, key });
+        // All slice notifications in this step refer to the same snapshot.
+        // A container can bind a child from it regardless of key order.
+        listener(value, { rev, key, slices });
       }
     }
     if (Array.isArray(step.sub_ops)) {
@@ -346,14 +346,20 @@ export function createDengCore(bundle, options = {}) {
     }
   }
 
-  function start() {
-    if (typeof bundle.deng_setup === 'function') {
-      bundle.deng_setup();
-    }
-    const step = JSON.parse(bundle.deng_snapshot());
-    applyStep(step);
-    return viewModel;
+  function bootstrap(env) {
+    return runSerialized(() => {
+      if (typeof bundle.deng_setup === 'function') {
+        bundle.deng_setup();
+      }
+      // The first environment step includes every surviving slice plus
+      // startup effects. Publish it once at the real window size.
+      const raw = env === undefined ? bundle.deng_snapshot() : bundle.deng_set_env(JSON.stringify(env));
+      applyStep(JSON.parse(raw));
+      return viewModel;
+    });
   }
+
+  function start() { return bootstrap(); }
 
   function dispatch(event) {
     return runSerialized(() => {
@@ -371,6 +377,25 @@ export function createDengCore(bundle, options = {}) {
     });
   }
 
+  // A row generation changes only when the selected list input changes.
+  // Unrelated revisions (e.g. a clock tick) keep an outstanding range valid.
+  function readRows(key, offset = 0, limit = 20, generation = slices[key]?.generation) {
+    if (typeof bundle.deng_rows !== 'function') throw new Error('Bundle has no row binding');
+    if (!Object.hasOwn(slices, key) || typeof key !== 'string' ||
+        !Number.isInteger(generation) || generation < 1 || generation > 2147483647 ||
+        slices[key]?.generation !== generation) throw new Error('Missing or stale row source');
+    if (!Number.isInteger(offset) || offset < 0 || offset > 2147483647 ||
+        !Number.isInteger(limit) || limit < 1 || limit > 100) throw new RangeError('Invalid row range');
+    const reply = directRows ? directRows(key,offset,limit,generation)
+      : JSON.parse(bundle.deng_rows(key,offset,limit,generation));
+    if (!reply.ok || reply.generation !== generation || reply.offset !== offset ||
+        reply.total !== slices[key].count || !Array.isArray(reply.items) ||
+        reply.items.length !== Math.min(limit,Math.max(0,reply.total - offset))) {
+      throw new Error(reply.error ?? 'Invalid row response');
+    }
+    return reply;
+  }
+
   function setEnv(env) {
     return runSerialized(() => {
       const step = JSON.parse(bundle.deng_set_env(JSON.stringify(env)));
@@ -381,11 +406,23 @@ export function createDengCore(bundle, options = {}) {
 
   function debug(command) {
     const raw = typeof command === 'string' ? command : JSON.stringify(command);
-    const response = JSON.parse(bundle.deng_debug(raw));
-    if (response?.step) {
-      applyStep(response.step);
+    const execute = () => {
+      const response = JSON.parse(bundle.deng_debug(raw));
+      if (response?.step) applyStep(response.step);
+      return response;
+    };
+    // Inspect the current revision synchronously inside a listener. Mutations
+    // must wait until every listener has received that same revision.
+    if (isDraining) {
+      let cmd;
+      try {
+        cmd = JSON.parse(raw)?.cmd;
+      } catch {
+        return execute();
+      }
+      if (cmd !== 'dispatch' && cmd !== 'resolve' && cmd !== 'set_env') return execute();
     }
-    return response;
+    return runSerialized(execute);
   }
 
   function subscribe(listener) {
@@ -410,7 +447,7 @@ export function createDengCore(bundle, options = {}) {
     }
     set.add(listener);
     if (Object.prototype.hasOwnProperty.call(slices, key)) {
-      listener(slices[key], { rev, key });
+      listener(slices[key], { rev, key, slices });
     }
     return () => {
       const current = sliceListeners.get(key);
@@ -422,38 +459,138 @@ export function createDengCore(bundle, options = {}) {
     };
   }
 
-  function bindBrowserEnvironment() {
+  // Pass a bounded viewport for an embedded app. Window dimensions are
+  // appropriate for full-page apps. A rem probe also catches font changes
+  // which do not resize the viewport or emit a window resize event.
+  function bindBrowserEnvironment(viewport = null, {start = false, locale = '', manageDocument = false} = {}) {
     const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const push = () =>
-      setEnv({
+    const html = document.documentElement;
+    // Standalone apps supply missing HTML attributes for screen readers
+    // and native controls. Embedded views never edit the parent document.
+    let ownLang = null, ownDir = null, directionFor = null;
+    function language() {
+      if (ownLang && html.lang !== ownLang) ownLang = null;
+      if (ownDir && html.dir !== ownDir) ownDir = directionFor = null;
+      const element = viewport?.closest('[lang]') || html;
+      const tag = locale || (ownLang ? '' : element.lang) || navigator.language || '';
+      if (manageDocument && !viewport) {
+        if (tag && html.lang !== tag && html.getAttribute('lang') === ownLang) {
+          html.lang = ownLang = tag;
+        }
+        if (tag && html.getAttribute('dir') === ownDir && directionFor !== tag) {
+          directionFor = tag;
+          try {
+            const info = new Intl.Locale(tag);
+            const dir = (info.getTextInfo?.() ?? info.textInfo)?.direction;
+            if (dir && html.dir !== dir) html.dir = ownDir = dir;
+          } catch { /* Unknown tags still reach the app's catalog fallback. */ }
+        }
+        // This push already observes our writes. Do not enqueue another frame.
+        attributes.takeRecords();
+      }
+      return tag;
+    }
+    let frame = null;
+    let last = null;
+    let stopped = false;
+    function push() {
+      if (stopped) return;
+      const tag = language();
+      const width = viewport ? viewport.clientWidth : window.innerWidth;
+      const height = viewport ? viewport.clientHeight : window.innerHeight;
+      const style = getComputedStyle(html);
+      const fontSize = Number.parseFloat(style.fontSize);
+      // Read the same CSS insets used by the full-window screen. An
+      // embedded root already owns its box and must not pay them twice.
+      const safe = !viewport && probe ? getComputedStyle(probe) : null;
+      const rtl = style.direction === 'rtl';
+      const inset = side => Math.max(0, Number.parseFloat(safe?.[side]) || 0);
+      const top = inset('paddingTop'), bottom = inset('paddingBottom');
+      const left = inset('paddingLeft'), right = inset('paddingRight');
+      const env = {
         os: 'web',
         host: 'browser-dom',
-        viewport_width: window.innerWidth,
-        viewport_height: window.innerHeight,
+        viewport_width: width,
+        viewport_height: height,
+        safe_area_top: top, safe_area_bottom: bottom,
+        safe_area_leading: rtl ? right : left, safe_area_trailing: rtl ? left : right,
+        horizontal_size_class: width - left - right < 600 ? 'compact' : 'regular',
+        vertical_size_class: height - top - bottom < 480 ? 'compact' : 'regular',
+        font_scale: fontSize > 0 ? fontSize / 16 : 1,
         scale: window.devicePixelRatio || 1,
         color_scheme: darkQuery.matches ? 'dark' : 'light',
         reduce_motion: motionQuery.matches,
         lifecycle: document.visibilityState === 'hidden' ? 'background' : 'active',
-        locale: navigator.language || '',
+        locale: tag,
+      };
+      if (last && Object.keys(env).every(key => env[key] === last[key])) return;
+      const first = last == null;
+      last = env;
+      if (first && start) bootstrap(env);
+      else setEnv(env);
+    }
+    function resize() {
+      if (stopped || frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        push();
       });
-    window.addEventListener('resize', push);
+    }
+    let probe, observer;
+    if (document.body) {
+      probe = document.createElement('span');
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.cssText = 'position:fixed;inset:0 auto auto 0;visibility:hidden;pointer-events:none;box-sizing:content-box;width:1rem;height:1rem;overflow:hidden';
+      if (!viewport) {
+        probe.style.padding = ['top','right','bottom','left'].map(side =>
+          'var(--du-safe-' + side + ',env(safe-area-inset-' + side + ',0px))').join(' ');
+      }
+      document.body.appendChild(probe);
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver(resize);
+        observer.observe(probe, {box:'border-box'});
+        if (viewport) observer.observe(viewport);
+      }
+    }
+    const attributes = new MutationObserver(resize);
+    const watch = {attributes:true, attributeFilter:['lang', 'dir']};
+    attributes.observe(html, watch);
+    for (let parent = viewport; parent && parent !== html; parent = parent.parentElement) {
+      attributes.observe(parent, watch);
+    }
+    window.addEventListener('resize', resize);
+    window.addEventListener('languagechange', push);
+    window.addEventListener('pageshow', push);
     darkQuery.addEventListener('change', push);
     motionQuery.addEventListener('change', push);
     document.addEventListener('visibilitychange', push);
-    push();
-    return () => {
-      window.removeEventListener('resize', push);
+    function stop() {
+      stopped = true;
+      if (frame !== null) cancelAnimationFrame(frame);
+      observer?.disconnect();
+      attributes.disconnect();
+      if (ownLang && html.lang === ownLang) html.removeAttribute('lang');
+      if (ownDir && html.dir === ownDir) html.removeAttribute('dir');
+      probe?.remove();
+      window.removeEventListener('resize', resize);
+      window.removeEventListener('languagechange', push);
+      window.removeEventListener('pageshow', push);
       darkQuery.removeEventListener('change', push);
       motionQuery.removeEventListener('change', push);
       document.removeEventListener('visibilitychange', push);
-    };
+    }
+    try { push(); }
+    catch (error) { stop(); throw error; }
+    return stop;
   }
 
   return {
     start,
+    startBrowser: (viewport, options) => bindBrowserEnvironment(viewport, {...options, start:true}),
     dispatch,
     dispatchBatch,
+    readRows,
     setEnv,
     debug,
     subscribe,

@@ -1,0 +1,8 @@
+import {
+  "dengui/bridge",
+  "dengui/hosts/web/semantic",
+  "dengui/hosts/web/measured",
+  "dengui/ui",
+}
+
+supported_targets = "js"

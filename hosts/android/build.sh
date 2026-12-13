@@ -44,7 +44,15 @@ esac
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/$HOST_TAG"
 CLANG="$TOOLCHAIN/bin/${TRIPLE}${API}-clang"
 AR="$TOOLCHAIN/bin/llvm-ar"
+export DENGUI_ANDROID_EXAMPLE=todo
+PKG="ai.dengui.compose"
 OUT="_build/android-deng/$ABI"
+if [ "$ENTRY" = demos/reading/app ]; then
+  export DENGUI_ANDROID_EXAMPLE=reading
+  PKG="ai.dengui.reading"
+  OUT="_build/android-reading/$ABI"
+fi
+APK="dist/android/$DENGUI_ANDROID_EXAMPLE.apk"
 MOON_LOG="$OUT/moon-build.log"
 
 rm -rf "$OUT/obj" "$OUT/lib" "$OUT/moon"
@@ -105,7 +113,7 @@ DEP_AS="$(find "$BUILD_ROOT" -name '*.a' ! -name 'libruntime.a' 2>/dev/null | tr
 
 echo "== linking libdeng_core.so ($ABI) =="
 "$CLANG" -fPIC -O2 -c hosts/android/jni/deng_jni_bridge.c -o "$OUT/obj/deng_jni_bridge.o"
-"$CLANG" -shared -O2 -o "$OUT/lib/$ABI/libdeng_core.so" \
+"$CLANG" -shared -O2 @hosts/android/jni/clang-link.flags -o "$OUT/lib/$ABI/libdeng_core.so" \
   "$OUT/obj/deng_jni_bridge.o" \
   $LINK_OBJS \
   -Wl,--start-group $DEP_AS "$RT_A" -Wl,--end-group \
@@ -143,18 +151,17 @@ fi
 
 mkdir -p "dist/android"
 cp "$AAR_SOURCE" "dist/android/dengui-android.aar"
-cp "$APK_SOURCE" "dist/android/todo.apk"
+cp "$APK_SOURCE" "$APK"
 echo "built: dist/android/dengui-android.aar"
-echo "built: dist/android/todo.apk"
+echo "built: $APK"
 
-PKG="ai.dengui.compose"
 ADB="$ANDROID_HOME/platform-tools/adb"
 case "$MODE" in
   install|launch)
     "$ADB" wait-for-device
-    "$ADB" install -r "dist/android/todo.apk"
+    "$ADB" install -r "$APK"
     ;;
 esac
 if [ "$MODE" = launch ]; then
-  "$ADB" shell am start -n "$PKG/.MainActivity"
+  "$ADB" shell am start -n "$PKG/ai.dengui.compose.MainActivity"
 fi

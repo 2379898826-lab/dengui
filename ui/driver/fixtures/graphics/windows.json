@@ -1,0 +1,10 @@
+{
+  "expect": {"screen": "studio", "enabled": ["period"]},
+  "cases": [
+    {"name": "wide", "target": "web", "width": 940, "height": 640},
+    {"name": "phone", "target": "web", "width": 402, "height": 874, "dark": true, "taps": ["period"]},
+    {"name": "iphone", "target": "ios", "dark": true, "taps": ["period"]},
+    {"name": "android", "target": "android", "dark": true, "taps": ["period"]},
+    {"name": "mac", "target": "macos", "width": 940, "height": 640, "taps": ["period"]}
+  ]
+}

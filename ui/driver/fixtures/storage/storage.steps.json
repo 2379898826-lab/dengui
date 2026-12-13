@@ -1,0 +1,20 @@
+[
+  {"cmd":"viewport","rev":"current","width":390,"height":844,"font_scale":1.5},
+  {"cmd":"edit","rev":"current","id":"title","value":"春日"},
+  {"cmd":"flush_storage","rev":"current","expect":{"processed":2}},
+  {"cmd":"edit","rev":"current","id":"body","value":"1"},
+  {"cmd":"edit","rev":"current","id":"body","value":"2"},
+  {"cmd":"edit","rev":"current","id":"body","value":"树下\r\n🌙"},
+  {"cmd":"flush_storage","rev":"current","expect":{"processed":2}},
+  {"cmd":"activate","rev":"current","id":"preview"},
+  {"cmd":"content","expect":{"title":{"text":"Preview · 春日"}}},
+  {"cmd":"edit","rev":"current","id":"title","value":"not saved"},
+  {"cmd":"restart","rev":"current"},
+  {"cmd":"content","expect":{"title":{"text":"Loading"}}},
+  {"cmd":"flush_storage","rev":"current","expect":{"processed":1}},
+  {"cmd":"content","expect":{"title":{"text":"Ready"}}},
+  {"cmd":"control","id":"title","expect":{"value":"春日"}},
+  {"cmd":"control","id":"body","expect":{"value":"树下\n🌙"}},
+  {"cmd":"layout","expect":{"content_width":358}},
+  {"cmd":"audit","expect":{"settled":true,"passed":true}}
+]

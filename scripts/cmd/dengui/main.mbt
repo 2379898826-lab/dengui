@@ -52,23 +52,19 @@ async fn write_or_check_output(
 
 ///|
 async fn format_mbt_with_moon_fmt(root : String, content : String) -> String {
-  let tmp_path = "/tmp/dengui_codegen_fmt.mbtx"
+  let dir = @fs.tmpdir(prefix="dengui-codegen")
+  defer @fs.remove(dir, recursive=true, allow_missing=true)
+  let tmp_path = dir + "/format.mbtx"
   @fs.write_text(tmp_path, content)
-  let res = @process.run(
-    "moon",
-    ["fmt", "-q", tmp_path],
-    cwd=root,
-    accepted_exit_code=fn(_) { true },
-  )
+  let res = @process.run("moon", ["fmt", "-q", tmp_path], cwd=root, accepted_exit_code=fn(
+    _,
+  ) {
+    true
+  })
   let formatted = if res.exit_code == 0 && @fs.exists(tmp_path) {
     @fs.read_text(tmp_path)
   } else {
     content
-  }
-  if @fs.exists(tmp_path) {
-    @fs.remove(tmp_path) catch {
-      _ => ()
-    }
   }
   formatted
 }
@@ -363,6 +359,23 @@ async fn run_build(matches : @argparse.Matches) -> Unit {
   let app = opt_value(matches, "app")
   let device = flag_set(matches, "device")
   let has_external_flags = core != "" || out != "" || dengui_dir != ""
+  if opt_value(matches, "source") != "" ||
+    opt_value(matches, "project") != "" ||
+    (
+      ["web", "macos", "ios", "android"].contains(target) &&
+      @fs.exists(root + "/dengui.json")
+    ) {
+    run_project_build(root, matches)
+    return
+  }
+  require(
+    !flag_set(matches, "benchmark"),
+    "--benchmark requires an Android UI project or source",
+  )
+  require(
+    !flag_set(matches, "minify"),
+    "--minify requires a Web UI project or source",
+  )
   match target {
     "macos" => {
       let args : Array[String] = if entry != "" { [entry] } else { [] }
@@ -414,9 +427,15 @@ async fn run_build(matches : @argparse.Matches) -> Unit {
 
 ///|
 async fn run_new(matches : @argparse.Matches) -> Unit {
+  if flag_set(matches, "ui") || opt_value(matches, "source") != "" {
+    new_project(matches)
+    return
+  }
+  require(opt_value(matches, "id") == "", "--id requires --ui")
   let dir = opt_value(matches, "dir")
   let name_raw = opt_value(matches, "name")
   require(dir != "" && name_raw != "", "dir and --name are required")
+  check_empty_project(dir)
   let snake = @codegen.to_snake_case(name_raw)
   let pascal = @codegen.to_pascal_case(name_raw)
   @fs.mkdir(dir + "/app", recursive=true, allow_existing=true)
@@ -693,8 +712,28 @@ async fn main {
     flags=[
       @argparse.FlagArg("device", long="device"),
       @argparse.FlagArg("release", long="release"),
+      @argparse.FlagArg(
+        "minify",
+        long="minify",
+        about="Minify Web modules and CSS with a local esbuild (DENGUI_ESBUILD or PATH)",
+      ),
+      @argparse.FlagArg(
+        "benchmark",
+        long="benchmark",
+        about="Installable Android measurement build with release settings and local test signing",
+      ),
     ],
     options=[
+      @argparse.OptionArg(
+        "project",
+        long="project",
+        about="Build a standalone app containing dengui.json",
+      ),
+      @argparse.OptionArg(
+        "source",
+        long="source",
+        about="Build a single .mbt file exporting runtime()",
+      ),
       @argparse.OptionArg("core", long="core"),
       @argparse.OptionArg("entry", long="entry"),
       @argparse.OptionArg("out", long="out"),
@@ -704,6 +743,147 @@ async fn main {
     ],
     positionals=[@argparse.PositionArg("target")],
     about="Build macos, ios, ios-sim, xcframework, web, android, or android-ndk target",
+    arg_required_else_help=true,
+  )
+  let link_cmd = @argparse.Command(
+    "link",
+    options=[
+      @argparse.OptionArg("project", long="project"),
+      @argparse.OptionArg("dengui-dir", long="dengui-dir"),
+    ],
+    about="Connect a cloned UI project to this local SDK with a new moon.work",
+  )
+  let inspect_cmd = @argparse.Command(
+    "inspect",
+    flags=[
+      @argparse.FlagArg("reduce-motion", long="reduce-motion"),
+      @argparse.FlagArg(
+        "stdio",
+        long="stdio",
+        about="Keep one headless session alive. Read and write a JSON object per line",
+      ),
+    ],
+    options=[
+      @argparse.OptionArg("project", long="project"),
+      @argparse.OptionArg(
+        "source",
+        long="source",
+        about="Inspect a single .mbt file exporting runtime()",
+      ),
+      @argparse.OptionArg("dengui-dir", long="dengui-dir"),
+      @argparse.OptionArg(
+        "commands",
+        long="commands",
+        about="JSON command or array, e.g. [{\"cmd\":\"content\"}]",
+      ),
+      @argparse.OptionArg(
+        "script",
+        long="script",
+        about="Path to a JSON command or array",
+      ),
+      @argparse.OptionArg("width", long="width"),
+      @argparse.OptionArg("height", long="height"),
+      @argparse.OptionArg(
+        "safe-area",
+        long="safe-area",
+        about="Insets in logical units: top,leading,bottom,trailing",
+      ),
+      @argparse.OptionArg("font-scale", long="font-scale"),
+      @argparse.OptionArg(
+        "locale",
+        long="locale",
+        about="Language tag for the viewport",
+      ),
+      @argparse.OptionArg(
+        "color-scheme",
+        long="color-scheme",
+        about="Viewport color scheme (light or dark)",
+      ),
+    ],
+    about="Run a local UI project headlessly. Inspect reachable controls, content and layout or replay guarded actions.",
+  )
+  let capture_cmd = @argparse.Command(
+    "capture",
+    flags=[
+      @argparse.FlagArg("dark", long="dark"),
+      @argparse.FlagArg(
+        "rtl",
+        long="rtl",
+        about="Use right-to-left layout in this capture",
+      ),
+      @argparse.FlagArg(
+        "reduce-motion",
+        long="reduce-motion",
+        about="Request reduced motion in the captured application",
+      ),
+    ],
+    options=[
+      @argparse.OptionArg("project", long="project"),
+      @argparse.OptionArg("source", long="source"),
+      @argparse.OptionArg("dengui-dir", long="dengui-dir"),
+      @argparse.OptionArg("out", long="out", about="PNG destination"),
+      @argparse.OptionArg(
+        "locale",
+        long="locale",
+        about="Language tag for this capture",
+      ),
+      @argparse.OptionArg(
+        "safe-area",
+        long="safe-area",
+        about="Web insets top,leading,bottom,trailing",
+      ),
+      @argparse.OptionArg(
+        "font-scale",
+        long="font-scale",
+        about="Web or mobile text scale (nearest Dynamic Type size on iOS)",
+      ),
+      @argparse.OptionArg(
+        "device-id",
+        long="device-id",
+        about="Booted iOS simulator UDID or Android emulator serial",
+      ),
+      @argparse.OptionArg("width", long="width"),
+      @argparse.OptionArg("height", long="height"),
+      @argparse.OptionArg(
+        "taps",
+        long="taps",
+        about="JSON array of visible control IDs",
+      ),
+    ],
+    positionals=[@argparse.PositionArg("target")],
+    about="Capture web, macos, ios simulator or android emulator and report visible control frames",
+    arg_required_else_help=true,
+  )
+  let verify_cmd = @argparse.Command(
+    "verify",
+    flags=[
+      @argparse.FlagArg(
+        "keep-going",
+        long="keep-going",
+        about="Record renderer failures and continue checking independent windows",
+      ),
+    ],
+    options=[
+      @argparse.OptionArg("project", long="project"),
+      @argparse.OptionArg("source", long="source"),
+      @argparse.OptionArg("dengui-dir", long="dengui-dir"),
+      @argparse.OptionArg(
+        "matrix",
+        long="matrix",
+        about="JSON window cases and shared expectations",
+      ),
+      @argparse.OptionArg(
+        "only",
+        long="only",
+        about="Run these comma-separated case names in matrix order",
+      ),
+      @argparse.OptionArg(
+        "out",
+        long="out",
+        about="New directory for the report and PNGs",
+      ),
+    ],
+    about="Verify the same controls and layout across rendered windows",
     arg_required_else_help=true,
   )
   let drive_cmd = @argparse.Command(
@@ -718,7 +898,23 @@ async fn main {
   )
   let new_cmd = @argparse.Command(
     "new",
-    options=[@argparse.OptionArg("name", long="name")],
+    flags=[
+      @argparse.FlagArg(
+        "ui",
+        long="ui",
+        about="Create a standalone MoonBit app with the shared UI hosts",
+      ),
+    ],
+    options=[
+      @argparse.OptionArg("name", long="name"),
+      @argparse.OptionArg("id", long="id"),
+      @argparse.OptionArg(
+        "source",
+        long="source",
+        about="Create a UI project from a single .mbt client",
+      ),
+      @argparse.OptionArg("dengui-dir", long="dengui-dir"),
+    ],
     positionals=[@argparse.PositionArg("dir")],
     about="Scaffold a new dengui v2 MoonBit app with shared native/JS foreign entry",
     arg_required_else_help=true,
@@ -773,9 +969,10 @@ async fn main {
   let root_cmd = @argparse.Command(
     "dengui",
     subcommands=[
-      codegen_cmd, tokens_cmd, i18n_cmd, build_cmd, drive_cmd, new_cmd, smoke_cmd,
+      codegen_cmd, tokens_cmd, i18n_cmd, build_cmd, inspect_cmd, link_cmd, drive_cmd,
+      new_cmd, smoke_cmd, capture_cmd, verify_cmd,
     ],
-    about="Unified CLI for dengui v2 (codegen, tokens, i18n, build, drive, new, smoke)",
+    about="Build, inspect and drive cross-platform MoonBit applications",
     subcommand_required=true,
   )
   let matches = root_cmd.parse()
@@ -784,6 +981,10 @@ async fn main {
     Some(("tokens", sub)) => run_tokens(sub)
     Some(("i18n", sub)) => run_i18n(sub)
     Some(("build", sub)) => run_build(sub)
+    Some(("inspect", sub)) => run_inspect(sub)
+    Some(("capture", sub)) => run_capture(sub)
+    Some(("verify", sub)) => run_verify(sub)
+    Some(("link", sub)) => run_link(sub)
     Some(("drive", sub)) => run_drive(sub)
     Some(("new", sub)) => run_new(sub)
     Some(("smoke", sub)) => run_smoke(sub)

@@ -1,0 +1,63 @@
+///|
+#derive(Eq)
+pub struct Model {
+  count : Int32
+  label : String
+}
+
+///|
+#derive(ToJson, FromJson)
+pub(all) enum Event {
+  Add
+  Reset
+  Rename(String)
+}
+
+///|
+fn update(event : Event, model : Model) -> @core.UpdateResult[Model, Event] {
+  @core.pure(
+    match event {
+      Add => { ..model, count: model.count + 1 }
+      Reset => { ..model, count: 0 }
+      Rename(label) => { ..model, label }
+    },
+  )
+}
+
+///|
+fn view(model : Model, _env : @core.Environment) -> @ui.UiLayout {
+  let counter = @ui.ui_section("total", [
+    MetricStrip(id="value", items=[
+      {
+        label: Literal(if model.label == "" { "Count" } else { model.label }),
+        value: Literal(model.count.to_string()),
+      },
+    ]),
+    Button(@ui.ui_button("add", Literal("Add one"), @ui.ui_event(Add), role=Primary)),
+  ])
+  let settings = @ui.ui_section("settings", [
+    @ui.text_field("label", Literal("Label"), model.label, placeholder=Literal("Count")),
+    Button(
+      @ui.ui_button("reset", Literal("Reset"), @ui.ui_event(Reset, confirm={
+        title: Literal("Reset the count?"),
+        body: None,
+        confirm_label: Literal("Reset"),
+        cancel_label: Some(Literal("Cancel")),
+        destructive: true,
+      }), role=Destructive, disabled=model.count == 0),
+    ),
+  ])
+  @ui.ui_page("home", Literal(__TITLE__), [
+    @ui.grid([counter, settings], motion=@ui.motion(180, [Fade, Rise(4)])),
+  ])
+}
+
+///|
+pub fn runtime() -> @core.Core[Model, Event] {
+  @ui.app(
+    init=() => @core.pure({ count: 0, label: "" }),
+    update~,
+    view~,
+    on_edit=(id, value) => if id == "label" { Ok(Rename(value)) } else { Err("unknown field") },
+  )
+}

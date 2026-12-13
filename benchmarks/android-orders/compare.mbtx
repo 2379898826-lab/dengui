@@ -1,0 +1,1282 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+  "moonbitlang/core/test",
+}
+----
+
+///|
+// Only these two fixtures are started or stopped. Comparing local APKs
+// replaces the catalog test app on an explicitly selected emulator.
+let apps : ReadOnlyArray[String] = [
+  "org.dengui.preview.pcatalog.benchmark/ai.dengui.compose.MainActivity", "org.dengui.peer.orders/com.longbridge.nsh.AppActivity",
+]
+
+///|
+fn app_id(i : Int32) -> String {
+  apps[i].split("/").next().unwrap().to_owned()
+}
+
+///|
+async fn adb(cmd : String, exec~ : Bool = false) -> String {
+  adb_args([if exec { "exec-out" } else { "shell" }, cmd])
+}
+
+///|
+async fn adb_args(args : Array[String]) -> String {
+  guard @env.get_env_var("ANDROID_SERIAL") is Some(serial) && serial != "" else {
+    fail("Set ANDROID_SERIAL to the test device")
+  }
+  let exe = match @env.get_env_var("ANDROID_HOME") {
+    Some(home) => home + "/platform-tools/adb"
+    None => "adb"
+  }
+  @async.with_timeout(20000, () => {
+    @process.Cmd(exe, ["-s", serial, "wait-for-device"] + args, accepted_exit_code=c => {
+      c == 0
+    })
+    .run(stdout=Collect)
+    .stdout_text()
+    .trim()
+    .to_owned()
+  })
+}
+
+///|
+fn token(s : String, key : String) -> String raise {
+  guard s.split_once(key) is Some((_, tail)) &&
+    tail.trim().split(" ").next() is Some(word) &&
+    word.split("\n").next() is Some(value) &&
+    value != "" else {
+    fail("missing " + key)
+  }
+  value.to_owned()
+}
+
+///|
+fn number(s : String, key : String) -> Int32 raise {
+  @string.parse_int(token(s, key))
+}
+
+///|
+#derive(FromJson, ToJson, Eq)
+struct Artifact {
+  component : String
+  abi : String
+  target : Int32
+  apk_bytes : Int32
+  sha256 : String
+}
+
+///|
+async fn artifact(i : Int32) -> Artifact {
+  let id = app_id(i)
+  let meta = adb("dumpsys package " + id)
+  guard meta.contains("pkgFlags=[") && !meta.contains("DEBUGGABLE") else {
+    fail("install a non-debuggable APK for " + id)
+  }
+  // Never store randomized install paths, device serials or other packages.
+  let file = adb(
+    "p=$(pm path " +
+    id +
+    " | cut -d: -f2); stat -c %s \"$p\" && sha256sum \"$p\"",
+  )
+  guard file.split_once("\n") is Some((size, rest)) else {
+    fail("expected one APK")
+  }
+  {
+    component: apps[i],
+    abi: token(meta, "primaryCpuAbi="),
+    target: number(meta, "targetSdk="),
+    apk_bytes: @string.parse_int(size),
+    sha256: rest.split(" ").next().unwrap().to_owned(),
+  }
+}
+
+///|
+#derive(FromJson, ToJson, Eq)
+struct Screen {
+  model : String
+  sdk : Int32
+  page_bytes : Int32
+  width : Int32
+  height : Int32
+  density : Int32
+  font_scale : Double
+  animator_scale : Double
+  window_scale : Double
+  transition_scale : Double
+}
+
+///|
+async fn screen() -> Screen {
+  let meta = adb(
+    "getprop ro.product.model; getprop ro.build.version.sdk; getconf PAGE_SIZE; wm size; wm density; settings get system font_scale; settings get global animator_duration_scale; settings get global window_animation_scale; settings get global transition_animation_scale",
+  )
+  guard meta.split("\n").to_array()
+    is [model, sdk, page, size, density, font, animation, window, transition] &&
+    size.split_once("size: ") is Some((_, dims)) &&
+    dims.split_once("x") is Some((width, height)) &&
+    density.split_once("density: ") is Some((_, dpi)) else {
+    fail("expected default display size and density: " + meta)
+  }
+  {
+    model: model.to_owned(),
+    sdk: @string.parse_int(sdk),
+    page_bytes: @string.parse_int(page),
+    width: @string.parse_int(width),
+    height: @string.parse_int(height),
+    density: @string.parse_int(dpi),
+    font_scale: @string.parse_double(font),
+    animator_scale: @string.parse_double(animation),
+    window_scale: @string.parse_double(window),
+    transition_scale: @string.parse_double(transition),
+  }
+}
+
+///|
+fn launch_ms(s : String, i : Int32) -> Int32 raise {
+  guard token(s, "Status:") == "ok" &&
+    token(s, "LaunchState:") == "COLD" &&
+    token(s, "Activity:") == apps[i] else {
+    fail("expected cold launch of " + apps[i] + "\n" + s)
+  }
+  number(s, "TotalTime:")
+}
+
+///|
+async fn cold(i : Int32, stop_peer~ : Bool = true) -> Int32 {
+  if stop_peer {
+    ignore(adb("am force-stop " + app_id(1 - i)))
+  }
+  let ms = launch_ms(adb("am start -S -W -n " + apps[i]), i)
+  @async.sleep(2000)
+  ms
+}
+
+///|
+#derive(FromJson, ToJson)
+struct Memory {
+  pss_kib : Int32
+  rss_kib : Int32
+}
+
+///|
+async fn memory(i : Int32) -> Memory {
+  let s = adb("dumpsys meminfo " + app_id(i))
+  { pss_kib: number(s, "TOTAL PSS:"), rss_kib: number(s, "TOTAL RSS:"), }
+}
+
+///|
+// Keep the unrounded Android values. Times in each row are relative to
+// IntendedVsync, except the duration spent between HandleInputStart and
+// SyncQueued. Store the first vsync as a string to avoid JS rounding.
+#derive(FromJson, ToJson)
+struct Trace {
+  start_ns : String
+  total : Int32
+  janky : Int32
+  rows : Array[Array[Int32]]
+}
+
+///|
+fn trace(s : String, i : Int32, checked~ : Bool = true) -> Trace raise {
+  let section = "Window: " + apps[i] + "\n"
+  guard s.split(section).to_array() is [_, window] &&
+    window.split("---PROFILEDATA---").to_array() is [stats, data, _] else {
+    fail("expected one frame report for " + apps[i])
+  }
+  let lines = data.trim().split("\n")
+  guard lines.next() is Some(header) else { fail("no frame columns") }
+  let cols : Map[String, Int32] = Map([])
+  for n, name in header.split(",").to_array() {
+    cols[name.to_owned()] = n
+  }
+  let rows : Array[Array[Int32]] = []
+  let mut start = 0L
+  for line in lines {
+    let fields = line.split(",").to_array()
+    fn read(key : String) -> Int64 raise {
+      guard cols.get(key) is Some(k) && fields.get(k) is Some(v) else {
+        fail("missing frame column " + key)
+      }
+      @string.parse_int64(v)
+    }
+    let vsync = read("IntendedVsync")
+    if rows.is_empty() {
+      start = vsync
+    }
+    let flags = read("Flags")
+    let done = read("FrameCompleted")
+    // HWUI can leave the old completion stamp in a reused skipped slot.
+    // There is no new buffer to time for SkippedFrame.
+    let elapsed = if flags == 8L { 0L } else { done - vsync }
+    let raw = [
+      flags,
+      vsync - start,
+      read("FrameInterval"),
+      read("FrameDeadline") - vsync,
+      elapsed,
+      read("SyncQueued") - read("HandleInputStart"),
+      read("FrameTimelineVsyncId"),
+    ]
+    guard raw.all(v => v.to_int().to_int64() == v) else {
+      fail(
+        "incomplete frame or trace over two seconds " +
+        Json(raw.map(v => v.to_string())).stringify(),
+      )
+    }
+    rows.push(raw.map(x => x.to_int()))
+  }
+  let summary = stats.to_owned()
+  let t = Trace::{
+    start_ns: start.to_string(),
+    total: number(summary, "Total frames rendered:"),
+    janky: number(summary, "Janky frames:"),
+    rows,
+  }
+  if checked {
+    t.check()
+  }
+  t
+}
+
+///|
+fn Trace::check(self : Trace) -> Unit raise {
+  if self.defect() is Some(reason) {
+    fail(reason)
+  }
+}
+
+///|
+// Keep the raw data of recoverable device counter failures. A bad input,
+// unsupported flag or missing interaction always stops collection.
+fn Trace::defect(self : Trace) -> String? raise {
+  // The OS summary and per-frame ring are separate counters. A skipped
+  // slot can be present with or without a corresponding summary count.
+  // Keep both counts and reject a discrepancy beyond the skipped slots.
+  guard @string.parse_int64(self.start_ns) > 0L &&
+    self.total > 0 &&
+    self.janky >= 0 &&
+    self.janky <= self.total &&
+    !self.rows.is_empty() else {
+    fail("empty Android frame window or invalid summary")
+  }
+  let mut stale = false
+  let mut invalid_deadline = false
+  let mut normal = 0
+  let seen : Map[(Int32, Int32), Bool] = Map([])
+  let mut prev = -1
+  for idx, row in self.rows {
+    // A RenderThread animation frame and an ordinary frame can share
+    // IntendedVsync. Preserve both distinct timeline IDs in that case.
+    guard row is [flags, dt, interval, deadline, elapsed, ui, id] &&
+      (idx != 0 || dt == 0) &&
+      dt >= prev &&
+      !seen.contains((dt, id)) &&
+      interval > 0 &&
+      ui >= 0 &&
+      ((flags == 8 && elapsed == 0) || flags == 0 || flags == 2) else {
+      fail("invalid frame \{idx} " + Json(row).stringify())
+    }
+    if deadline <= 0 {
+      invalid_deadline = true
+    }
+    if flags != 8 && (elapsed <= 0 || elapsed < ui) {
+      stale = true
+    }
+    if flags == 0 {
+      normal += 1
+    }
+    seen[(dt, id)] = true
+    prev = dt
+  }
+  guard normal > 0 else { fail("no ordinary frames") }
+  let submitted = self.rows.iter().filter(row => row[0] != 8).count()
+  if stale {
+    Some("stale frame completion")
+  } else if invalid_deadline {
+    Some("invalid frame deadline")
+  } else if self.rows.length() < self.total || submitted > self.total {
+    Some("inconsistent frame counters")
+  } else {
+    None
+  }
+}
+
+///|
+async fn phase(i : Int32, input : String, settle_ms : Int32) -> Trace {
+  let cmd = "dumpsys gfxinfo " + app_id(i)
+  ignore(adb(cmd + " reset"))
+  ignore(adb("input " + input))
+  @async.sleep(settle_ms)
+  // Complete the correctness checks before deciding whether to repeat
+  // the entire launch. Never retry a single action from a changed state.
+  trace(adb(cmd + " framestats"), i, checked=false)
+}
+
+///|
+// The app's accessibility tree supplies both a correctness check and
+// physical touch positions. Android font shaping can change text widths.
+async fn labels(i : Int32) -> Map[String, (Int32, Int32)] {
+  // Reconnect only for this untimed, read-only query. Never repeat an
+  // interaction or retry a completed hierarchy with an unexpected state.
+  for attempt in 0..<3 {
+    let xml = adb("uiautomator dump /dev/tty", exec=true) catch {
+      e => if attempt == 2 { raise e } else { "" }
+    }
+    if xml.contains("</hierarchy>") {
+      return visible_labels(i, xml)
+    }
+    @async.sleep(400)
+  }
+  fail("incomplete Android accessibility tree for " + app_id(i))
+}
+
+///|
+fn visible_labels(i : Int32, xml : String) -> Map[String, (Int32, Int32)] raise {
+  let out : Map[String, (Int32, Int32)] = Map([])
+  for block in xml.split("<node ").drop(1) {
+    let node = block.split(">").next().unwrap()
+    guard node.contains("package=\"" + app_id(i) + "\"") &&
+      node.split_once("text=\"") is Some((_, t)) &&
+      t.split_once("\"") is Some((label, _)) &&
+      label != "" &&
+      node.split_once("bounds=\"[") is Some((_, b)) &&
+      b.split_once("]\"") is Some((bounds, _)) &&
+      bounds.to_owned().replace(old="][", new=",").split(",").to_array()
+      is [l, top, r, bottom] else {
+      continue
+    }
+    out[label.to_owned()] = (
+      (@string.parse_int(l) + @string.parse_int(r)) / 2,
+      (@string.parse_int(top) + @string.parse_int(bottom)) / 2,
+    )
+  }
+  guard !out.is_empty() else {
+    fail("missing app accessibility labels for " + app_id(i))
+  }
+  out
+}
+
+///|
+#derive(FromJson, ToJson, Eq)
+struct Controls {
+  size : (Int32, Int32)
+  reverse : (Int32, Int32)
+  first : (Int32, Int32)
+  pitch : Int32
+}
+
+///|
+fn tap(pt : (Int32, Int32)) -> String {
+  "tap \{pt.0} \{pt.1}"
+}
+
+///|
+fn swipe(screen : Screen, fling~ : Bool) -> String {
+  let x = screen.width / 2
+  let y = screen.height * 79 / 100
+  let end = screen.height * (if fling { 48 } else { 34 }) / 100
+  let ms = if fling { 145 } else { 650 }
+  "swipe \{x} \{y} \{x} \{end} \{ms}"
+}
+
+///|
+async fn preflight(i : Int32, stop_peer~ : Bool = true) -> Controls {
+  ignore(cold(i, stop_peer~))
+  let home = labels(i)
+  guard home.contains("1,000,000") &&
+    home.contains("Ascending") &&
+    home.contains("None") &&
+    home.contains("$10.00") &&
+    home.contains("$89.19") &&
+    home.get("Show 10,000 orders") is Some(size) &&
+    home.get("Reverse order") is Some(reverse) &&
+    home.get("Order #1") is Some(first) &&
+    home.get("Order #2") is Some(second) else {
+    fail("missing controls or wrong initial data for " + app_id(i))
+  }
+  let controls = Controls::{ size, reverse, first, pitch: second.1 - first.1, }
+  ignore(adb("input " + tap(first) + " && sleep .65 && input " + tap(reverse)))
+  let reversed = labels(i)
+  guard reversed.contains("Descending") &&
+    reversed.contains("#1") &&
+    reversed.contains("Order #1000000") &&
+    reversed.contains("$4930.81") else {
+    fail("selection was not preserved on reversal for " + app_id(i))
+  }
+  ignore(adb("input " + tap(first)))
+  guard labels(i).contains("#1000000") else {
+    fail("stale row action after reversal")
+  }
+  ignore(adb("input " + tap(size)))
+  let resized = labels(i)
+  guard resized.contains("None") &&
+    resized.contains("10,000") &&
+    resized.contains("Order #10000") &&
+    resized.contains("$1830.81") else {
+    fail("count switch did not reset selection")
+  }
+  controls
+}
+
+///|
+fn shared(points : Array[Controls], screen : Screen) -> Controls raise {
+  guard points is [a, b] else { fail("need two sets of controls") }
+  fn center(x : (Int32, Int32), y : (Int32, Int32)) -> (Int32, Int32) raise {
+    let pt = ((x.0 + y.0) / 2, (x.1 + y.1) / 2)
+    guard (x.1 - y.1).abs() <= screen.density / 20 &&
+      pt.0 > 0 &&
+      pt.0 < screen.width &&
+      pt.1 > 0 &&
+      pt.1 < screen.height else {
+      fail("expected matching narrow layouts")
+    }
+    pt
+  }
+  guard (a.pitch - b.pitch).abs() <= screen.density / 40 &&
+    a.pitch > 0 &&
+    a.size.1 < a.reverse.1 &&
+    a.reverse.1 < a.first.1 else {
+    fail("row geometry differs")
+  }
+  {
+    size: center(a.size, b.size),
+    reverse: center(a.reverse, b.reverse),
+    first: center(a.first, b.first),
+    pitch: (a.pitch + b.pitch) / 2,
+  }
+}
+
+///|
+#derive(FromJson, ToJson)
+struct Trial {
+  app : Int32
+  count : Int32
+  cold_ms : Int32
+  idle : Memory
+  after : Memory
+  select : Trace
+  reverse : Trace
+  drag : Trace
+  fling : Trace
+  top_after_scroll : Int32
+}
+
+///|
+async fn measure(
+  i : Int32,
+  n : Int32,
+  controls : Controls,
+  screen : Screen,
+  stop_peer~ : Bool = true,
+) -> Trial {
+  let cold_ms = cold(i, stop_peer~)
+  if n == 10000 {
+    ignore(adb("input " + tap(controls.size)))
+    @async.sleep(900)
+  }
+  let idle = memory(i)
+  let select = phase(i, tap(controls.first), 1250)
+  let reverse = phase(i, tap(controls.reverse), 1250)
+  let verified = labels(i)
+  guard verified.contains("#1") &&
+    verified.contains("Descending") &&
+    verified.contains("Order #" + n.to_string()) &&
+    verified.contains(if n == 10000 { "$1830.81" } else { "$4930.81" }) else {
+    fail("selection or reverse action lost")
+  }
+  // Let the accessibility service detach and any resulting paint finish
+  // before resetting this window's frame counters.
+  @async.sleep(750)
+  let drag = phase(i, swipe(screen, fling=false), 1250)
+  let fling = phase(i, swipe(screen, fling=true), 2400)
+  let after = memory(i)
+  let mut top = 0
+  for text, _ in labels(i) {
+    if text.has_prefix("Order #") {
+      top = top.max(number(text, "Order #"))
+    }
+  }
+  guard top > 0 && top < n - 2 else { fail("did not scroll the list") }
+  {
+    app: i,
+    count: n,
+    cold_ms,
+    idle,
+    after,
+    select,
+    reverse,
+    drag,
+    fling,
+    top_after_scroll: top,
+  }
+}
+
+///|
+#derive(FromJson, ToJson)
+struct Rejected {
+  slot : Int32
+  reason : String
+  trial : Trial
+}
+
+///|
+fn Trial::defect(self : Trial) -> String? raise {
+  let mut problem = None
+  for
+    (name, window) in [
+      ("select", self.select),
+      ("reverse", self.reverse),
+      ("drag", self.drag),
+      ("fling", self.fling),
+    ] {
+    if window.defect() is Some(reason) && problem is None {
+      problem = Some(name + " " + reason)
+    }
+  }
+  problem
+}
+
+///|
+async fn measure_slot(
+  slot : Int32,
+  build : Int32,
+  count : Int32,
+  controls : Controls,
+  display : Screen,
+  rejected : Array[Rejected],
+  install? : (String, Artifact),
+) -> Trial {
+  for attempt in 0..<3 {
+    if install is Some((path, expected)) {
+      // Also reinstall at adjacent equal entries to balance install effects.
+      guard replace_catalog(path) == expected else {
+        fail("catalog package changed during collection")
+      }
+    }
+    let sample = measure(
+      if install is None {
+        build
+      } else {
+        0
+      },
+      count,
+      controls,
+      display,
+      stop_peer=install is None,
+    )
+    let trial = { ..sample, app: build, }
+    if install is Some((_, expected)) {
+      guard display == screen() && artifact(0) == expected else {
+        fail("display or package changed during trial")
+      }
+    }
+    guard trial.defect() is Some(reason) else { return trial }
+    rejected.push({ slot, reason, trial, })
+    println("invalid sample at slot \{slot}, attempt \{attempt+1}: \{reason}")
+  }
+  fail("three incomplete frame captures at slot \{slot}")
+}
+
+///|
+#derive(FromJson, ToJson)
+struct Report {
+  schema : Int32
+  screen : Screen
+  artifacts : Array[Artifact]
+  controls : Array[Controls]
+  trials : Array[Trial]
+  rejected : Array[Rejected]
+}
+
+///|
+fn schedule(cycles : Int32) -> Array[(Int32, Int32)] {
+  let runs = []
+  for _ in 0..<cycles {
+    for n in [1000000, 10000] {
+      for i in [0, 1, 1, 0] {
+        runs.push((i, n))
+      }
+    }
+    for n in [10000, 1000000] {
+      for i in [1, 0, 0, 1] {
+        runs.push((i, n))
+      }
+    }
+  }
+  runs
+}
+
+///|
+async fn acquire(cycles : Int32) -> Report {
+  let screen0 = screen()
+  let arts = [artifact(0), artifact(1)]
+  let controls = [preflight(0), preflight(1)]
+  let touches = shared(controls, screen0)
+  let trials = []
+  let rejected = []
+  let runs = schedule(cycles)
+  @fs.mkdir("dist", recursive=true, allow_existing=true)
+  for k, run in runs {
+    println("launch \{k+1}/\{runs.length()} \{app_id(run.0)} \{run.1}")
+    let sample = measure_slot(k, run.0, run.1, touches, screen0, rejected)
+    trials.push(sample)
+    if (k + 1) % 16 == 0 {
+      let block = Report::{
+        schema: 1,
+        screen: screen0,
+        artifacts: arts,
+        controls,
+        trials,
+        rejected,
+      }
+      guard screen0 == screen() && arts == [artifact(0), artifact(1)] else {
+        fail("device or installed package changed during the run")
+      }
+      validate(block)
+      @fs.write_text(
+        "dist/android-orders-checkpoint.json",
+        Json(block).stringify() + "\n",
+      )
+    }
+  }
+  { schema: 1, screen: screen0, artifacts: arts, controls, trials, rejected, }
+}
+
+///|
+fn check_device(
+  display : Screen,
+  packages : Array[Artifact],
+  same~ : Bool,
+) -> Unit raise {
+  guard packages is [a, b] &&
+    a.abi == b.abi &&
+    a.abi != "" &&
+    a.sha256 != b.sha256 &&
+    (!same || a.target == b.target) &&
+    (display.page_bytes == 4096 || display.page_bytes == 16384) &&
+    display.sdk > 0 &&
+    display.model != "" &&
+    display.width > 0 &&
+    display.height > display.width &&
+    display.density > 0 &&
+    display.font_scale == 1 &&
+    display.animator_scale == 1 &&
+    display.window_scale == 1 &&
+    display.transition_scale == 1 else {
+    fail("expected two builds with matching ABIs and default scales")
+  }
+  for i, app in packages {
+    guard app.component == apps[if same { 0 } else { i }] &&
+      app.target > 0 &&
+      app.apk_bytes > 0 &&
+      app.sha256.length() == 64 &&
+      app.sha256.iter().all(c => c.is_ascii_hexdigit()) else {
+      fail("invalid APK identity")
+    }
+  }
+}
+
+///|
+fn validate(r : Report) -> Unit raise {
+  // Schema 1 alternates two installed apps. Schema 2 alternates two
+  // releases of the same app, using the same input and trace protocol.
+  guard (r.schema == 1 || r.schema == 2) &&
+    r.trials.length() >= 16 &&
+    r.trials.length() % 16 == 0 else {
+    fail("expected a complete balanced run")
+  }
+  check_device(r.screen, r.artifacts, same=r.schema == 2)
+  ignore(shared(r.controls, r.screen))
+  let order = schedule(r.trials.length() / 16)
+  let mut last = 0L
+  let mut hz = 0
+  fn verify_trial(k : Int32, sample : Trial, reason : String?) -> Unit raise {
+    guard order[k] == (sample.app, sample.count) &&
+      sample.cold_ms > 0 &&
+      sample.top_after_scroll > 0 &&
+      sample.top_after_scroll < sample.count - 2 else {
+      fail("wrong order or incomplete trial")
+    }
+    for mem in [sample.idle, sample.after] {
+      guard mem.pss_kib > 0 && mem.rss_kib >= mem.pss_kib else {
+        fail("invalid memory")
+      }
+    }
+    guard sample.defect() == reason else { fail("incorrect trace rejection") }
+    for t in [sample.select, sample.reverse, sample.drag, sample.fling] {
+      let stamp = @string.parse_int64(t.start_ns)
+      guard stamp > last else { fail("reused or out-of-order frame trace") }
+      last = stamp + t.rows[t.rows.length() - 1][1].to_int64()
+      for row in t.rows {
+        let rate = (1.0e9 / row[2].to_double()).round().to_int()
+        guard hz == 0 || hz == rate else { fail("refresh rate changed") }
+        hz = rate
+      }
+    }
+  }
+  let mut skipped = 0
+  for k, sample in r.trials {
+    let before = skipped
+    while r.rejected.get(skipped) is Some(item) && item.slot == k {
+      require_rejection(item, skipped - before)
+      verify_trial(k, item.trial, Some(item.reason))
+      skipped += 1
+    }
+    verify_trial(k, sample, None)
+  }
+  guard skipped == r.rejected.length() else {
+    fail("invalid rejected slot order")
+  }
+}
+
+///|
+fn require_rejection(item : Rejected, attempt : Int32) -> Unit raise {
+  guard attempt < 2 && item.trial.defect() == Some(item.reason) else {
+    fail("a valid trial cannot be omitted or a slot repeated more than twice")
+  }
+}
+
+///|
+// Nearest ranks on fresh arrays. Never sort a trace in place.
+fn stats(v : Array[Int32], scale~ : Double = 1.0) -> Json {
+  v.sort()
+  let n = v.length()
+  Json::object({
+    "n": Json(n),
+    "p50": Json(v[(n - 1) / 2].to_double() / scale),
+    "p95": Json(v[n - 1 - n / 20].to_double() / scale),
+    "max": Json(v[n - 1].to_double() / scale),
+  })
+}
+
+///|
+fn metrics(phases : Array[Trace]) -> Json {
+  let first = []
+  let frames = []
+  let ui = []
+  let mut total = 0
+  let mut janky = 0
+  let mut late = 0
+  let mut skipped = 0
+  let mut rt = 0
+  for t in phases {
+    total += t.total
+    janky += t.janky
+    let mut seen = false
+    for row in t.rows {
+      if row[0] == 8 {
+        skipped += 1
+        continue
+      }
+      if row[0] == 2 {
+        rt += 1
+        continue
+      }
+      if !seen {
+        first.push(row[4])
+        seen = true
+      }
+      if row[4] > row[3] {
+        late += 1
+      }
+      frames.push(row[4])
+      ui.push(row[5])
+    }
+  }
+  Json::object({
+    "first_ms": stats(first, scale=1.0e6),
+    "frame_ms": stats(frames, scale=1.0e6),
+    "ui_ms": stats(ui, scale=1.0e6),
+    "late": Json(late),
+    "skipped": Json(skipped),
+    "rt_animation": Json(rt),
+    "counter_delta": Json(total - frames.length() - rt),
+    "all": Json(total),
+    "janky": Json(janky),
+  })
+}
+
+///|
+fn summarize(r : Report) -> Json raise {
+  validate(r)
+  let results = []
+  for i in 0..<2 {
+    let app = r.trials.filter(s => s.app == i)
+    let lists = []
+    for n in [10000, 1000000] {
+      let samples = app.filter(s => s.count == n)
+      lists.push(
+        Json::object({
+          "orders": Json(n),
+          "idle_pss_kib": stats(samples.map(s => s.idle.pss_kib)),
+          "idle_rss_kib": stats(samples.map(s => s.idle.rss_kib)),
+          "after_pss_kib": stats(samples.map(s => s.after.pss_kib)),
+          "after_rss_kib": stats(samples.map(s => s.after.rss_kib)),
+          "scrolled_rows": stats(samples.map(s => n - s.top_after_scroll)),
+          "select": metrics(samples.map(s => s.select)),
+          "reverse": metrics(samples.map(s => s.reverse)),
+          "drag": metrics(samples.map(s => s.drag)),
+          "fling": metrics(samples.map(s => s.fling)),
+        }),
+      )
+    }
+    results.push(
+      Json::object({
+        "artifact": Json(r.artifacts[i]),
+        "cold_ms": stats(app.map(s => s.cold_ms)),
+        "lists": Json(lists),
+      }),
+    )
+  }
+  Json::object({
+    "screen": Json(r.screen),
+    "apps": Json(results),
+    "rejected": Json(r.rejected.map(x => (x.slot, x.reason))),
+  })
+}
+
+///|
+test "ordinary, RenderThread and skipped frames respect the window counter" {
+  let s =
+    #|Window: org.dengui.peer.orders/com.longbridge.nsh.AppActivity
+    #|Total frames rendered: 2
+    #|Janky frames: 1 (50%)
+    #|---PROFILEDATA---
+    #|Flags,IntendedVsync,FrameDeadline,FrameCompleted,FrameInterval,SyncQueued,HandleInputStart,FrameTimelineVsyncId,
+    #|0,1234567800000,1234567800010,1234567800020,10,1234567800008,1234567800002,101,
+    #|2,1234567800020,1234567800030,1234567800030,10,1234567800022,1234567800020,102,
+    #|8,1234567800030,1234567800040,0,10,1234567800032,1234567800030,103,
+    #|---PROFILEDATA---
+  let t = trace(s, 1)
+  @test.assert_raise(() => {
+    trace(s.replace(old="1234567800020,10", new="1234567790000,10"), 1)
+  })
+  assert_eq(t.rows[0], [0, 0, 10, 10, 20, 6, 101])
+  assert_true(
+    metrics([t])
+    is {
+      "first_ms": { "n": 1, .. },
+      "all": 2,
+      "janky": 1,
+      "late": 1,
+      "rt_animation": 1,
+      "skipped": 1,
+      "frame_ms": { "n": 1, .. },
+      ..
+    },
+  )
+  @test.assert_raise(() => trace(s, 0))
+  @test.assert_raise(() => {
+    trace(s.replace(old="rendered: 2", new="rendered: 4"), 1)
+  })
+  @test.assert_raise(() => {
+    trace(s.replace(old="1234567800030,10,", new="0,10,"), 1)
+  })
+  @test.assert_raise(() => {
+    trace(s.replace(old="8,1234567800030", new="0,1234567800030"), 1)
+  })
+}
+
+///|
+test "a slow valid launch cannot be excluded, a damaged counter must be kept" {
+  let ok = Trace::{
+    start_ns: "1000",
+    total: 1,
+    janky: 1,
+    rows: [[0, 0, 20, 20, 123456789, 4, 1]],
+  }
+  let valid = Trial::{
+    app: 0,
+    count: 10000,
+    cold_ms: 1000,
+    idle: { pss_kib: 1, rss_kib: 4, },
+    after: { pss_kib: 1, rss_kib: 4, },
+    select: ok,
+    reverse: ok,
+    drag: ok,
+    fling: ok,
+    top_after_scroll: 9980,
+  }
+  let missing = { ..valid, drag: { ..ok, total: 2, }, }
+  let rejected = Rejected::{
+    slot: 0,
+    reason: "drag inconsistent frame counters",
+    trial: missing,
+  }
+  require_rejection(rejected, 0)
+  require_rejection(rejected, 1)
+  @test.assert_raise(() => require_rejection(rejected, 2))
+  @test.assert_raise(() => require_rejection({ ..rejected, trial: valid, }, 0))
+  @test.assert_raise(() => require_rejection({ ..rejected, reason: "slow", }, 0))
+  @test.assert_raise(() => missing.drag.check())
+  let invalid = { ..ok, rows: [[0, 0, 20, 20, -1, 4, 1]], }
+  let stale = { ..valid, select: invalid, }
+  assert_true(stale.defect() == Some("select stale frame completion"))
+  @test.assert_raise(() => invalid.check())
+  invalid.rows[0][0] = 4
+  @test.assert_raise(() => stale.defect())
+  let rt = { ..ok, total: 2, rows: [ok.rows[0], [2, 20, 20, 0, 17, 2, 2]], }
+  assert_true(rt.defect() == Some("invalid frame deadline"))
+  @test.assert_raise(() => rt.check())
+}
+
+///|
+test "one intended vsync can have two distinct timelines, not a duplicate" {
+  let t = Trace::{
+    start_ns: "999999999999",
+    total: 2,
+    janky: 0,
+    rows: [[0, 0, 10, 10, 10, 3, 1], [2, 0, 10, 10, 5, 2, 2]],
+  }
+  t.check()
+  t.rows[1][6] = 1
+  @test.assert_raise(() => t.check())
+  t.rows[1] = t.rows[0].copy()
+  @test.assert_raise(() => t.check())
+}
+
+///|
+test "launch identity and process state must agree" {
+  let s = "Status: ok\nLaunchState: COLD\nActivity: " +
+    apps[0] +
+    "\nTotalTime: 118\n"
+  assert_eq(launch_ms(s, 0), 118)
+  @test.assert_raise(() => launch_ms(s, 1))
+  @test.assert_raise(() => launch_ms(s.replace(old="COLD", new="WARM"), 0))
+}
+
+///|
+test "two balanced blocks per cycle and nearest-rank tail" {
+  let cycle = schedule(1)
+  assert_eq(cycle.length(), 16)
+  for i in 0..<2 {
+    for n in [10000, 1000000] {
+      assert_eq(cycle.filter(v => v == (i, n)).length(), 4)
+    }
+  }
+  assert_true(
+    stats(Array::makei(20, i => 20 - i))
+    is { "n": 20, "p50": 10, "p95": 19, "max": 20, .. },
+  )
+}
+
+///|
+// For framework-only A/B measurements the APKs have the same application
+// ID. Install in counterbalanced blocks, never once per measured launch.
+let startup_order : ReadOnlyArray[Int32] = [0, 1, 1, 0, 1, 0, 0, 1]
+
+///|
+#derive(FromJson, ToJson)
+struct Launch {
+  started_ms : String
+  cold_ms : Int32
+  idle : Memory
+}
+
+///|
+#derive(FromJson, ToJson)
+struct Block {
+  build : Int32
+  artifact : Artifact
+  launches : Array[Launch]
+}
+
+///|
+#derive(FromJson, ToJson)
+struct Startup {
+  schema : Int32
+  screen : Screen
+  blocks : Array[Block]
+}
+
+///|
+fn check_apk(meta : String) -> Unit raise {
+  guard meta.has_prefix("package: name='" + app_id(0) + "' ") &&
+    meta.contains(
+      "\nlaunchable-activity: name='ai.dengui.compose.MainActivity' ",
+    ) &&
+    !meta.contains("application-debuggable") else {
+    fail("expected two local catalog --benchmark APKs")
+  }
+}
+
+///|
+async fn benchmark_apks(files : Array[String]) -> Array[String] {
+  guard @env.get_env_var("ANDROID_SERIAL") is Some(serial) &&
+    serial.has_prefix("emulator-") &&
+    adb("getprop ro.kernel.qemu") == "1" else {
+    fail("set ANDROID_SERIAL to a dedicated test emulator")
+  }
+  let tool = @env.get_env_var("AAPT2").unwrap_or("aapt2")
+  let inputs = []
+  for file in files {
+    let apk = @fs.realpath(file)
+    check_apk(
+      @process.Cmd(tool, ["dump", "badging", apk])
+      .run(stdout=Collect)
+      .stdout_text(),
+    )
+    inputs.push(apk)
+  }
+  inputs
+}
+
+///|
+async fn replace_catalog(input : String) -> Artifact {
+  guard adb_args(["install", "-r", input]).contains("Success") else {
+    fail("could not replace catalog benchmark")
+  }
+  artifact(0)
+}
+
+///|
+async fn interactions(files : Array[String], partial : String) -> Report {
+  let inputs = benchmark_apks(files)
+  let device = screen()
+  let artifacts = []
+  let controls = []
+  for file in inputs {
+    artifacts.push(replace_catalog(file))
+    controls.push(preflight(0, stop_peer=false))
+  }
+  check_device(device, artifacts, same=true)
+  let touches = shared(controls, device)
+  let trials = []
+  let rejected = []
+  let runs = schedule(1)
+  let data = Report::{
+    schema: 2,
+    screen: device,
+    artifacts,
+    controls,
+    trials,
+    rejected,
+  }
+  for k, (build, count) in runs {
+    println("launch \{k + 1}/\{runs.length()} build \{build} \{count}")
+    trials.push(
+      measure_slot(
+        k,
+        build,
+        count,
+        touches,
+        device,
+        rejected,
+        install=(inputs[build], artifacts[build]),
+      ),
+    )
+    // Keep earlier device readings if the app or simulator exits. A partial
+    // cycle is never included in the comparison or accepted by verify.
+    if trials.length() < runs.length() {
+      @fs.write_text(partial, Json(data).stringify() + "\n")
+    }
+  }
+  data
+}
+
+///|
+async fn startup(files : Array[String]) -> Startup {
+  let inputs = benchmark_apks(files)
+  let display = screen()
+  let blocks : Array[Block] = []
+  for k, build in startup_order {
+    println("startup block \{k+1}/\{startup_order.length()} build \{build}")
+    let installed = replace_catalog(inputs[build])
+    if k >= 2 && blocks[build].artifact != installed {
+      fail("changed APK in startup block")
+    }
+    if k == 1 {
+      check_device(display, [blocks[0].artifact, installed], same=true)
+    }
+    ignore(cold(0, stop_peer=false))
+    let home = labels(0)
+    guard home.contains("1,000,000") &&
+      home.contains("Ascending") &&
+      home.contains("None") &&
+      home.contains("Order #1") &&
+      home.contains("$10.00") &&
+      home.contains("$89.19") else {
+      fail("incorrect starting view")
+    }
+    let launches = []
+    for _ in 0..<5 {
+      let started_ms = @env.now().to_string()
+      let cold_ms = cold(0, stop_peer=false)
+      launches.push(Launch::{ started_ms, cold_ms, idle: memory(0), })
+    }
+    guard display == screen() && artifact(0) == installed else {
+      fail("device or package changed during block")
+    }
+    blocks.push(Block::{ build, artifact: installed, launches, })
+  }
+  { schema: 1, screen: display, blocks, }
+}
+
+///|
+fn summarize_startup(s : Startup) -> Json raise {
+  guard s.schema == 1 && s.blocks.length() == startup_order.length() else {
+    fail("incomplete startup run")
+  }
+  let packages = [s.blocks[0].artifact, s.blocks[1].artifact]
+  check_device(s.screen, packages, same=true)
+  let samples : Array[Array[Launch]] = [[], []]
+  let mut last = 0UL
+  for k, block in s.blocks {
+    guard block.build == startup_order[k] &&
+      block.artifact == packages[block.build] &&
+      block.launches.length() == 5 else {
+      fail("unbalanced startup run or changed package")
+    }
+    for x in block.launches {
+      let ms = @string.parse_uint64(x.started_ms)
+      guard ms > last &&
+        x.cold_ms > 0 &&
+        x.idle.pss_kib > 0 &&
+        x.idle.rss_kib >= x.idle.pss_kib else {
+        fail("invalid or repeated startup sample")
+      }
+      last = ms
+      samples[block.build].push(x)
+    }
+  }
+  Json::object({
+    "builds": Json(packages),
+    "summary": Json(
+      samples.map(group => {
+        Json::object({
+          "cold_ms": stats(group.map(x => x.cold_ms)),
+          "pss_kib": stats(group.map(x => x.idle.pss_kib)),
+          "rss_kib": stats(group.map(x => x.idle.rss_kib)),
+        })
+      }),
+    ),
+  })
+}
+
+///|
+test "startup accepts only the non-debuggable catalog benchmark" {
+  let metadata = "package: name='" +
+    app_id(0) +
+    "' versionCode='1'\nlaunchable-activity: name='ai.dengui.compose.MainActivity' label=''"
+  check_apk(metadata)
+  @test.assert_raise(() => check_apk(metadata + "\napplication-debuggable"))
+  @test.assert_raise(() => check_apk(metadata.replace(old=".benchmark", new="")))
+}
+
+///|
+test "startup verification checks package stability, repeated samples and order" {
+  let fixture = Startup::{
+    schema: 1,
+    screen: {
+      model: "test",
+      sdk: 36,
+      page_bytes: 4096,
+      width: 1080,
+      height: 2400,
+      density: 420,
+      font_scale: 1,
+      animator_scale: 1,
+      window_scale: 1,
+      transition_scale: 1,
+    },
+    blocks: Array::makei(8, k => {
+      let build = startup_order[k]
+      Block::{
+        build,
+        artifact: {
+          component: apps[0],
+          abi: "arm64-v8a",
+          target: 36,
+          apk_bytes: 100,
+          sha256: build.to_string().repeat(64),
+        },
+        launches: Array::makei(5, n => Launch::{
+          started_ms: (1 + 5 * k + n).to_string(),
+          cold_ms: 123,
+          idle: { pss_kib: 3, rss_kib: 6, },
+        }),
+      }
+    }),
+  }
+  assert_true(
+    summarize_startup(fixture)
+    is { "summary": [{ "cold_ms": { "n": 20, .. }, .. }, _], .. },
+  )
+  let original = fixture.blocks[2]
+  fixture.blocks[2] = fixture.blocks[1]
+  @test.assert_raise(() => summarize_startup(fixture))
+  fixture.blocks[2] = { ..original, artifact: fixture.blocks[0].artifact, }
+  @test.assert_raise(() => summarize_startup(fixture))
+  fixture.blocks[2] = { ..original, build: 0, }
+  @test.assert_raise(() => summarize_startup(fixture))
+}
+
+///|
+async fn main {
+  let args = @env.args()
+  if args is [_, "interact", a, b, path] {
+    let partial = path + ".partial"
+    guard path.has_suffix(".json") && !@fs.exists(path) && !@fs.exists(partial) else {
+      fail("expected an unused JSON report path")
+    }
+    let report = interactions([a, b], partial)
+    let result = summarize(report)
+    @fs.write_text(path, Json(report).stringify() + "\n")
+    @fs.remove(partial, allow_missing=true)
+    println(result.stringify())
+    return
+  }
+  if args is [_, "startup", a, b] {
+    let data = startup([a, b])
+    let result = summarize_startup(data)
+    let file = "dist/android-startup.json"
+    @fs.mkdir("dist", recursive=true, allow_existing=true)
+    @fs.write_text(file, Json(data).stringify() + "\n")
+    println(result.stringify())
+    println(file)
+    return
+  }
+  if args is [_, "verify", ..] {
+    let files = args.filter(s => s.has_suffix(".json"))
+    guard !files.is_empty() else { fail("verify requires a JSON report") }
+    for path in files {
+      let raw = @json.parse(@fs.read_text(path))
+      if raw is { "blocks": _, .. } {
+        println(summarize_startup(@json.from_json(raw)).stringify())
+      } else {
+        if raw is Object(fields) &&
+          fields.get("schema") == Some(1) &&
+          !fields.contains("rejected") {
+          fields["rejected"] = []
+        }
+        println(summarize(@json.from_json(raw)).stringify())
+      }
+    }
+    return
+  }
+  guard args.length() == 2 && (args[1] == "run" || args[1] == "pilot") else {
+    fail(
+      "use run, pilot, startup <a.apk> <b.apk>, interact <a.apk> <b.apk> <report.json>, or verify <trace.json> ...",
+    )
+  }
+  let pilot = args[1] == "pilot"
+  let data = acquire(if pilot { 1 } else { 2 })
+  let summary = summarize(data)
+  @fs.mkdir("dist", recursive=true, allow_existing=true)
+  let output = if pilot {
+    "dist/android-orders-pilot.json"
+  } else {
+    "dist/android-orders.json"
+  }
+  @fs.write_text(output, Json(data).stringify() + "\n")
+  println(summary.stringify())
+  println(output)
+}

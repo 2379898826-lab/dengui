@@ -1,0 +1,23 @@
+name: Capture
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  CaptureUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [CaptureUITests.swift, request.json]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: __RUNNER_BUNDLE__
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        ONLY_ACTIVE_ARCH: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+schemes:
+  Capture:
+    build:
+      targets:
+        CaptureUITests: [test]
+    test:
+      targets: [CaptureUITests]

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Orders host test</title>
+<iframe width="390" height="820" title="Orders"></iframe>
+<script>
+'use strict';
+const frame = document.querySelector('iframe');
+const doc = () => frame.contentDocument;
+const next = () => new Promise(resolve => requestAnimationFrame(resolve));
+const settle = async () => { await next(); await next(); };
+const control = key => doc().querySelector('[data-du-id="' + key + '"],[data-testid="' + key + '"]');
+const row = i => control('order-' + i);
+const rows = () => [...doc().querySelectorAll('[data-du-id^="order-"],[data-testid^="order-"]')];
+function exposed(element) {
+  if (!element) return false;
+  const box = element.getBoundingClientRect();
+  if (!box.width || !box.height || box.top < 0 || box.bottom > 820) return false;
+  return element.contains(doc().elementFromPoint(box.left + box.width/2, box.top + box.height/2));
+}
+function order(i) {
+  const el = row(i);
+  if (!el) return false;
+  const cents = (i % 500000 * 7919) % 500000 + 1000;
+  return el.textContent.includes('Order #' + (i+1)) &&
+    el.textContent.includes('$' + (cents/100).toFixed(2)) && exposed(el);
+}
+function hasMetric(value) {
+  return doc().body.innerText.split('\n').includes(value);
+}
+function scroller() {
+  for (let p = control('size'); p; p = p.parentElement)
+    if (p.scrollHeight > p.clientHeight + 100) return p;
+  throw Error('missing scroll container');
+}
+async function action(key, ready) {
+  const button = control(key);
+  if (!exposed(button) || ready()) throw Error('bad initial state for ' + key);
+  // Observe exactly the same browser boundary for synchronous and deferred updates.
+  // Each timer includes dispatch, the first committed DOM and a hit test.
+  const start = performance.now();
+  button.click();
+  await Promise.resolve();
+  let frames = 0;
+  while (!ready()) {
+    if (++frames > 45) throw Error('no visible change for ' + key);
+    await next();
+  }
+  const ms = performance.now() - start;
+  await settle();
+  if (!ready()) throw Error('transient state for ' + key);
+  return ms;
+}
+async function exercise() {
+  frame.src = '/index.html';
+  while (!doc()?.body || !order(0) || !hasMetric('1,000,000') ||
+      !exposed(control('reverse')) || !exposed(control('size'))) {
+    if (performance.now() > 5000) throw Error('missing first order');
+    await next();
+  }
+  const w = frame.contentWindow, p = w.performance;
+  const ready = p.now();
+  const details = {
+    version: navigator.userAgent, width:w.innerWidth, height:w.innerHeight,
+    scale:w.devicePixelRatio, reduced:w.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    ready, y:row(0).getBoundingClientRect().y, active:rows().length,
+  };
+  await settle();
+  const all = [];
+  for (const count of [1000000, 10000]) {
+    if (count === 10000) await action('size', () => order(0) && hasMetric('10,000'));
+    const reverse = [], select = [];
+    for (let k = 0; k < 8; k++) {
+      const i = k % 2 ? 0 : count - 1;
+      reverse.push(await action('reverse', () => order(i) &&
+        hasMetric(i === 0 ? 'Ascending' : 'Descending')));
+      select.push(await action('order-' + i, () => hasMetric('#' + (i+1)) && order(i)));
+    }
+    const port = scroller();
+    // Test direct scrollbar reachability independently of reversing the data.
+    // Re-read the physical extent on every attempt after layout has settled.
+    const attempts = [];
+    for (let step = 0; step < 3; step++) {
+      port.scrollTop = port.scrollHeight;
+      for (let frame = 0; frame < 12; frame++) await next();
+      const visible = rows().filter(exposed);
+      const ids = visible.map(el => Number((el.dataset.duId ?? el.dataset.testid).slice(6)));
+      attempts.push({height:port.scrollHeight,top:port.scrollTop,viewport:port.clientHeight,
+        first:ids.length ? Math.min(...ids) : -1,last:ids.length ? Math.max(...ids) : -1,
+        end:order(count - 1)});
+    }
+    port.scrollTop = 0;
+    await settle();
+    await settle();
+    if (!order(0)) throw Error('missing first row after jump');
+    const frames = [];
+    if (count === 10000) {
+      port.scrollTop = 680;
+      await settle();
+      let t = await next();
+      for (let i = 1; i <= 48; i++) {
+        port.scrollTop = 680 + i * 48;
+        const now = await next();
+        frames.push(now - t);
+        t = now;
+      }
+      await settle();
+    }
+    const mounted = rows();
+    const showing = mounted.filter(exposed);
+    const last = showing.map(el => Number((el.dataset.duId ?? el.dataset.testid).slice(6)));
+    all.push({count,reverse,select,attempts,frames,active:mounted.length,visible:last.sort((a,b)=>a-b)});
+  }
+  return {...details, cases:all};
+}
+exercise().catch(error => ({
+  error:String(error),
+  text:doc()?.body?.innerText.slice(0,380),
+  controls:rows().slice(0,3).map(el=>[el.textContent,el.getBoundingClientRect().toJSON()]),
+})).then(data => fetch('/result', {method:'POST', body:JSON.stringify(data,
+  (_, value) => typeof value === 'number' ? Math.round(value * 1000) / 1000 : value)}));
+</script>
+</html>

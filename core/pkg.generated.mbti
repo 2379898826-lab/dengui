@@ -59,11 +59,17 @@ pub fn json_diff(@json.Json, @json.Json, String, Array[@json.Json]) -> Unit
 
 pub fn json_path(@json.Json, String) -> @json.Json?
 
+pub fn[Model] local_state(String, version? : Int32, migrate? : (Int32, @json.Json) -> Result[Model, String], merge? : (Model, Model, Model) -> Model) -> Storage[Model, Model]
+
 pub fn parse_environment(String) -> Environment
+
+pub fn preferred_locale(Array[String], Array[String]) -> String?
 
 pub fn[Model, Event] pure(Model) -> UpdateResult[Model, Event]
 
 pub fn[Parent, Child, ParentEvent, ChildEvent] scope_update(Parent, (Parent) -> Child, (Parent, Child) -> Parent, (ChildEvent, Child) -> UpdateResult[Child, ChildEvent], ChildEvent, (ChildEvent) -> ParentEvent, key_prefix? : String) -> UpdateResult[Parent, ParentEvent]
+
+pub fn[Model, Data] storage(String, select~ : (Model) -> Data, restore~ : (Model, Data) -> Model, version? : Int32, migrate? : (Int32, @json.Json) -> Result[Data, String], merge? : (Data, Data, Data) -> Data) -> Storage[Model, Data]
 
 pub fn[Event] sub(String, String, @json.Json, (@json.Json) -> Event?) -> Sub[Event]
 
@@ -97,6 +103,7 @@ pub(all) struct AppSpec[Model, Event] {
   view_slices : (Model, Environment) -> Map[String, @json.Json]
 }
 pub fn[Model, Event] AppSpec::new(init~ : () -> UpdateResult[Model, Event], update~ : (Event, Model) -> UpdateResult[Model, Event], view_model~ : (Model, Environment) -> @json.Json, decode_event~ : (@json.Json) -> Result[Event, String], subscriptions? : (Model, Environment) -> Array[Sub[Event]], view_slices? : (Model, Environment) -> Map[String, @json.Json]) -> Self[Model, Event]
+pub fn[Model, Event, Data : Eq + @json.FromJson + @json.ToJson] AppSpec::with_storage(Self[Model, Event], Storage[Model, Data], storage_action? : (Event) -> StorageAction?) -> Self[Stored[Model, Data], StoredEvent[Event]]
 
 pub struct Core[Model, Event] {
   // private fields
@@ -107,16 +114,20 @@ pub fn[Model, Event] Core::dispatch(Self[Model, Event], Event) -> StepResult
 pub fn[Model, Event] Core::dispatch_batch(Self[Model, Event], Array[Event]) -> StepResult
 pub fn[Model, Event] Core::dispatch_json(Self[Model, Event], String) -> Result[StepResult, String]
 pub fn[Model, Event] Core::environment(Self[Model, Event]) -> Environment
+pub fn[Model, Event] Core::host_step(Self[Model, Event], HostRequest) -> String
 pub fn[Model, Event] Core::is_settled(Self[Model, Event]) -> Bool
 pub fn[Model, Event] Core::model(Self[Model, Event]) -> Model
 pub fn[Model, Event] Core::new(AppSpec[Model, Event]) -> Self[Model, Event]
 pub fn[Model, Event] Core::pending_effects(Self[Model, Event]) -> Array[PendingEffectInfo]
+pub fn[Model, Event] Core::read_rows(Self[Model, Event], String, offset? : Int32, limit? : Int32, generation? : Int32) -> Result[RowPage, String]
 pub fn[Model, Event] Core::resolve(Self[Model, Event], Int32, String) -> StepResult
+pub fn[Model, Event] Core::resolve_checked(Self[Model, Event], Int32, kind~ : String, @json.Json) -> Result[StepResult, String]
 pub fn[Model, Event] Core::rev(Self[Model, Event]) -> Int32
 pub fn[Model, Event] Core::set_env(Self[Model, Event], Environment) -> StepResult
 pub fn[Model, Event] Core::set_env_json(Self[Model, Event], String) -> StepResult
 pub fn[Model, Event] Core::snapshot(Self[Model, Event]) -> StepResult
 pub fn[Model, Event] Core::view_model(Self[Model, Event]) -> @json.Json
+pub fn[Model, Event] Core::with_slices(AppSpec[Model, Event], Map[String, Slice[Model]], mirror? : Bool) -> Self[Model, Event]
 
 pub(all) struct DbMigration {
   version : Int32
@@ -175,10 +186,18 @@ pub(all) struct Environment {
 pub fn Environment::default() -> Self
 pub fn Environment::equal(Self, Self) -> Bool
 pub fn Environment::is_compact(Self) -> Bool
+pub fn Environment::match_locale(Self, Array[String]) -> String?
 pub fn Environment::not_equal(Self, Self) -> Bool
 pub fn Environment::safe_height(Self) -> Double
 pub fn Environment::safe_width(Self) -> Double
 pub fn Environment::to_json_value(Self) -> @json.Json
+
+pub(all) enum HostRequest {
+  Snapshot
+  Dispatch(String)
+  Resolve(Int32, String)
+  SetEnvironment(String)
+}
 
 pub(all) struct PendingEffectInfo {
   id : Int32
@@ -186,6 +205,36 @@ pub(all) struct PendingEffectInfo {
   payload : @json.Json
 }
 pub fn PendingEffectInfo::to_json_value(Self) -> @json.Json
+
+pub struct RowAddress {
+  key : String
+  generation : Int32
+  index : Int32
+}
+pub fn RowAddress::event(Self, String) -> @json.Json
+
+pub(all) struct RowBinding {
+  value : @json.Json
+  action : (String, @json.Json)?
+}
+
+#derive(Eq, @debug.Debug)
+pub struct RowPage {
+  rev : Int32
+  generation : Int32
+  offset : Int32
+  total : Int32
+  items : Array[@json.Json]
+}
+pub fn RowPage::to_json_value(Self) -> @json.Json
+
+pub struct Slice[Model] {
+  // private fields
+}
+pub fn[Child, Parent] Slice::contramap(Self[Child], (Parent) -> Child) -> Self[Parent]
+pub fn[Model, Key : Eq] Slice::interactive_rows((Model, Environment) -> Key, count~ : (Key) -> Int32, item~ : (Key, RowAddress) -> Result[RowBinding, String]) -> Self[Model]
+pub fn[Model, Key : Eq] Slice::rows((Model, Environment) -> Key, count~ : (Key) -> Int32, item~ : (Key, Int32) -> @json.Json) -> Self[Model]
+pub fn[Model, Key : Eq] Slice::select((Model, Environment) -> Key, (Key) -> @json.Json) -> Self[Model]
 
 pub(all) struct StepResult {
   rev : Int32
@@ -201,6 +250,40 @@ pub(all) struct StepResult {
 }
 pub fn StepResult::to_json_string(Self) -> String
 pub fn StepResult::to_json_value(Self) -> @json.Json
+
+pub struct Storage[Model, Data] {
+  // private fields
+}
+
+pub(all) enum StorageAction {
+  Retry
+  ReplaceInvalid
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum StorageStatus {
+  Restoring
+  Ready
+  Saving
+  ReadFailed
+  WriteFailed
+  InvalidRecord
+  UnsupportedVersion(Int32)
+  InvalidConfiguration
+}
+
+pub struct Stored[Model, Data] {
+  model : Model
+  status : StorageStatus
+  // private fields
+}
+
+pub enum StoredEvent[Event] {
+  UserEvent(Event)
+  DidRead(@json.Json)
+  DidWrite(Bool)
+}
+pub fn[Event] StoredEvent::send(Event) -> Self[Event]
 
 pub(all) struct Sub[Event] {
   key : String

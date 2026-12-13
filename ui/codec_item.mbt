@@ -41,6 +41,34 @@ pub fn UiItem::to_json_value(self : UiItem) -> Json {
         "disabled": Json::boolean(disabled),
         "action": action.to_json_value(),
       })
+    TextField(id~, title~, value~, placeholder~, disabled~) =>
+      Json::object({
+        "kind": Json("text_field"),
+        "id": Json(id),
+        "title": title.to_json_value(),
+        "value": Json(value),
+        "placeholder": opt_text_to_json(placeholder),
+        "disabled": Json(disabled),
+      })
+    TextArea(
+      id~,
+      title~,
+      value~,
+      placeholder~,
+      disabled~,
+      min_lines~,
+      max_lines~,
+    ) =>
+      Json::object({
+        "kind": Json("text_area"),
+        "id": Json(id),
+        "title": title.to_json_value(),
+        "value": Json(value),
+        "placeholder": opt_text_to_json(placeholder),
+        "disabled": Json(disabled),
+        "min_lines": Json(min_lines.to_double()),
+        "max_lines": Json(max_lines.to_double()),
+      })
     Toggle(id~, title~, subtitle~, checked~, action~) =>
       Json::object({
         "kind": Json::string("toggle"),
@@ -64,6 +92,8 @@ pub fn UiItem::to_json_value(self : UiItem) -> Json {
         "kind": Json::string("banner"),
         "banner": b.to_json_value(),
       })
+    Progress(p) => p.to_json_value()
+    Graphic(g) => { "kind": "graphic", "graphic": g.to_json_value() }
     MetricStrip(id~, items~) =>
       Json::object({
         "kind": Json::string("metric_strip"),
@@ -222,6 +252,47 @@ pub fn UiItem::from_json_value(json : Json) -> Result[UiItem, String] {
         ),
       )
     }
+    "text_field" | "text_area" => {
+      guard json
+        is { "id": String(id), "title": raw, "value": String(value), .. } else {
+        return Err("invalid UiItem." + kind)
+      }
+      let disabled = match req_bool(obj, "disabled", "UiItem") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      let title = match UiText::from_json_value(raw) {
+        Ok(t) => t
+        Err(e) => return Err("UiItem.title: " + e)
+      }
+      let placeholder = match opt_text(obj, "placeholder", "UiItem") {
+        Ok(t) => t
+        Err(e) => return Err(e)
+      }
+      if kind == "text_area" {
+        guard row_number(obj.get("min_lines").unwrap_or(0), 1, 64)
+          is Some(min_lines) &&
+          row_number(obj.get("max_lines").unwrap_or(0), 2, 64)
+          is Some(max_lines) &&
+          max_lines >= min_lines &&
+          !value.contains("\r") else {
+          return Err("invalid UiItem.text_area")
+        }
+        Ok(
+          TextArea(
+            id~,
+            title~,
+            value~,
+            placeholder~,
+            disabled~,
+            min_lines~,
+            max_lines~,
+          ),
+        )
+      } else {
+        Ok(TextField(id~, title~, value~, placeholder~, disabled~))
+      }
+    }
     "toggle" => {
       let id = match req_str(obj, "id", "UiItem") {
         Ok(s) => s
@@ -301,6 +372,8 @@ pub fn UiItem::from_json_value(json : Json) -> Result[UiItem, String] {
           }
         None => Err("missing UiItem.banner")
       }
+    "progress" => UiProgress::read(json).map(p => Progress(p))
+    "graphic" => UiGraphic::read(json)
     "metric_strip" => {
       let id = match req_str(obj, "id", "UiItem") {
         Ok(s) => s

@@ -1,0 +1,31 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "dengui/ui/driver/fixtures"
+
+import {
+  "dengui/core",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn runtime() -> @core.Core[Model, Event]
+
+// Errors
+
+// Types and methods
+#derive(@json.FromJson, @json.ToJson)
+pub(all) enum Event {
+  Open(Int32)
+  Close(Int32)
+  Save(Int32)
+}
+
+#derive(Eq)
+pub struct Model {
+  selected : Int32?
+  dismissed : Int32
+  saved : Int32
+}
+
+// Type aliases
+
+// Traits

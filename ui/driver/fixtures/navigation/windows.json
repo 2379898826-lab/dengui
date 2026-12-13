@@ -1,0 +1,108 @@
+{
+  "cases": [
+    {
+      "name": "compact", "target": "web", "width": 390, "height": 844, "taps": ["open", "save", "saved"],
+      "expect": {
+        "screen": "saved",
+        "sheet": null,
+        "split": false,
+        "enabled": ["today", "saved", "profile", "remove"],
+        "above": [["remove", "today"]],
+        "left_of": [["today", "saved"], ["saved", "profile"]],
+        "aligned": {"width": [["today", "saved"], ["saved", "profile"]], "center_y": [["today", "profile"]], "height": [["today", "saved"], ["saved", "profile"]]},
+        "min_size": {"today": [54,44], "saved": [54,44], "profile": [54,44]}
+      }
+    },
+    {
+      "name": "large-type", "target": "web", "width": 320, "height": 790, "taps": ["open", "save", "saved"], "font_scale": 1.5, "reduce_motion": true,
+      "expect": {
+        "screen": "saved",
+        "sheet": null,
+        "split": false,
+        "enabled": ["today", "saved", "profile", "remove"],
+        "above": [["remove", "today"]],
+        "left_of": [["today", "saved"], ["saved", "profile"]],
+        "aligned": {"width": [["today", "saved"], ["saved", "profile"]], "center_y": [["today", "profile"]], "height": [["today", "saved"], ["saved", "profile"]]},
+        "min_size": {"today": [54,44], "saved": [54,44], "profile": [54,44]}
+      }
+    },
+    {
+      "name": "modal", "target": "web", "width": 390, "height": 800, "taps": ["open"],
+      "expect": {
+        "screen": "today",
+        "sheet": "story",
+        "split": false,
+        "enabled": ["save"],
+        "hidden": ["today", "saved", "profile"]
+      }
+    },
+    {
+      "name": "split", "target": "web", "width": 1023, "height": 650, "taps": ["open"],
+      "expect": {
+        "screen": "today",
+        "sheet": "story",
+        "split": true,
+        "enabled": ["today", "saved", "profile", "save", "open"],
+        "left_of": [["today", "saved"], ["open", "save"]],
+        "above": [["open", "today"]]
+      }
+    },
+    {
+      "name": "rail", "target": "web", "width": 1024, "height": 650, "taps": ["open", "save", "saved"],
+      "expect": {
+        "screen": "saved",
+        "sheet": null,
+        "split": false,
+        "enabled": ["today", "saved", "profile", "remove"],
+        "above": [["today", "saved"], ["saved", "profile"]],
+        "left_of": [["today", "remove"]],
+        "aligned": {"width": [["today", "saved"], ["saved", "profile"]], "center_x": [["today", "profile"]]},
+        "min_size": {"today": [54,44], "saved": [54,44], "profile": [54,44]}
+      }
+    },
+    {
+      "name": "split-rail", "target": "web", "width": 1144, "height": 720, "taps": ["open"], "safe_area": [0,60,22,60], "dark": true,
+      "expect": {
+        "screen": "today",
+        "sheet": "story",
+        "split": true,
+        "enabled": ["today", "saved", "profile", "save", "open"],
+        "left_of": [["today", "open"], ["open", "save"]],
+        "above": [["today", "saved"], ["saved", "profile"]]
+      }
+    },
+    {
+      "name": "rail-large-text", "target": "web", "width": 1144, "height": 720, "taps": ["open", "save", "saved"], "font_scale": 1.5, "safe_area": [0,60,22,60],
+      "expect": {
+        "screen": "saved",
+        "sheet": null,
+        "split": false,
+        "enabled": ["today", "saved", "profile", "remove"],
+        "above": [["remove", "today"]],
+        "left_of": [["today", "saved"], ["saved", "profile"]],
+        "aligned": {"width": [["today", "saved"], ["saved", "profile"]], "center_y": [["today", "profile"]], "height": [["today", "saved"], ["saved", "profile"]]},
+        "min_size": {"today": [54,44], "saved": [54,44], "profile": [54,44]}
+      }
+    },
+    {
+      "name": "profile", "target": "web", "width": 1060, "height": 660, "taps": ["profile"],
+      "expect": {
+        "screen": "profile",
+        "enabled": ["today", "saved", "profile", "name", "note"],
+        "left_of": [["profile", "name"]],
+        "above": [["name", "note"]],
+        "min_size": {"name": [160, 44], "note": [160, 55]}
+      }
+    },
+    {
+      "name": "profile-large", "target": "web", "width": 320, "height": 790, "taps": ["profile"],
+      "font_scale": 1.5, "dark": true, "reduce_motion": true,
+      "expect": {
+        "screen": "profile",
+        "enabled": ["today", "saved", "profile", "name", "note"],
+        "above": [["name", "note"], ["note", "profile"]],
+        "min_size": {"name": [160, 44], "note": [160, 85]}
+      }
+    }
+  ]
+}

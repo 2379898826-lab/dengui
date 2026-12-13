@@ -21,7 +21,9 @@ let package = Package(
       dependencies: ["DenguiBridge"],
       path: ".",
       exclude: [
+        "App",
         "CBridge",
+        "Examples",
         "Tests",
         "bridge.h",
         "Package.swift",
@@ -35,6 +37,7 @@ let package = Package(
         "HostPlugins.swift",
         "DengCore.swift",
         "DengSemanticUI.swift",
+        "DengGraphic.swift",
       ],
       resources: [
         .process("PrivacyInfo.xcprivacy"),

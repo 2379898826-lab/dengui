@@ -80,58 +80,58 @@ fn is_ascii_alpha_str(s : String) -> Bool {
 /// Extract `{param}` placeholder names from a localization template.
 /// Supports `{{` and `}}` as escaped literal braces.
 pub fn extract_placeholders(template : String) -> Result[Array[String], String] {
-  let chars : Array[Char] = []
-  for ch in template {
-    chars.push(ch)
-  }
   let found : Array[String] = []
-  let mut i = 0
-  let len = chars.length()
-  while i < len {
-    let ch = chars[i]
-    if ch == '{' {
-      if i + 1 < len && chars[i + 1] == '{' {
-        i = i + 2
-        continue
-      }
-      let mut j = i + 1
-      let buf = StringBuilder()
-      let mut closed = false
-      while j < len {
-        let inner = chars[j]
-        if inner == '{' {
-          return Err("nested '{' inside placeholder")
+  walk_template(template, _ => (), name => found.push(name)).map(_ => found)
+}
+
+///|
+// Validation and compilation agree on escaped braces and placeholder
+// boundaries. Repeated placeholders are visited in translation order.
+fn walk_template(
+  template : String,
+  literal : (Char) -> Unit,
+  parameter : (String) -> Unit,
+) -> Result[Unit, String] {
+  let chars = template.iter()
+  while chars.next() is Some(ch) {
+    match ch {
+      '{' => {
+        let first = chars.next()
+        if first is Some('{') {
+          literal('{')
+          continue
         }
-        if inner == '}' {
-          closed = true
-          break
+        let buf = StringBuilder()
+        for next = first {
+          match next {
+            None => return Err("unclosed '{' placeholder")
+            Some('{') => return Err("nested '{' inside placeholder")
+            Some('}') => break
+            Some(c) => {
+              buf.write_char(c)
+              continue chars.next()
+            }
+          }
         }
-        buf.write_char(inner)
-        j = j + 1
+        let name = buf.to_string()
+        if name == "" {
+          return Err("empty '{}' placeholder")
+        }
+        if !is_valid_param_name(name) {
+          return Err("invalid placeholder name '{\{name}}'")
+        }
+        parameter(name)
       }
-      if !closed {
-        return Err("unclosed '{' placeholder")
+      '}' => {
+        guard chars.next() is Some('}') else {
+          return Err("unmatched '}' in template")
+        }
+        literal('}')
       }
-      let name = buf.to_string()
-      if name == "" {
-        return Err("empty '{}' placeholder")
-      }
-      if !is_valid_param_name(name) {
-        return Err("invalid placeholder name '{\{name}}'")
-      }
-      found.push(name)
-      i = j + 1
-    } else if ch == '}' {
-      if i + 1 < len && chars[i + 1] == '}' {
-        i = i + 2
-        continue
-      }
-      return Err("unmatched '}' in template")
-    } else {
-      i = i + 1
+      _ => literal(ch)
     }
   }
-  Ok(found)
+  Ok(())
 }
 
 ///|
@@ -148,6 +148,8 @@ fn audit_locales(
     errors.push("invalid default_locale '\{spec.default_locale}'")
   }
   let android_dirs : Map[String, String] = Map([])
+  let variants : Map[String, String] = Map([])
+  let tags : Map[String, String] = Map([])
   for loc in spec.locales {
     if !is_valid_locale_tag(loc) {
       errors.push("invalid locale tag '\{loc}'")
@@ -158,6 +160,17 @@ fn audit_locales(
       continue
     }
     valid_locales[loc] = true
+    let tag = loc.to_lower()
+    let variant = to_pascal_case(loc)
+    if tags.get(tag) is Some(prev) {
+      errors.push("locale '\{loc}' differs from '\{prev}' only by case")
+    } else if variants.get(variant) is Some(prev) {
+      errors.push(
+        "locales '\{prev}' and '\{loc}' share MoonBit variant '\{variant}'",
+      )
+    }
+    tags[tag] = loc
+    variants[variant] = loc
     let dir = locale_to_android_values_dir(spec.default_locale, loc)
     match android_dirs.get(dir) {
       Some(prev) =>

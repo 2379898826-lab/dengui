@@ -88,4 +88,45 @@ const bundle = await import(bundleUrl);
   assert.deepEqual(replay.errors, []);
 }
 
+// A real sliced chat bundle exercises the foreign exports and the host queue.
+if (process.argv[3]) {
+  const chat = await import(pathToFileURL(path.resolve(process.argv[3])).href);
+  const core = createDengCore(chat, {
+    effects: { 'storage.get': async () => ({ ok: true, found: false, value: null }) },
+  });
+  const drafts = [];
+  let messageRenders = 0;
+  core.subscribeSlice('messages', () => { messageRenders += 1; });
+  core.subscribe((vm) => {
+    if (vm.composer.draft === '') {
+      core.debug({ cmd: 'dispatch', event: { type: 'edit_draft', text: '你好🌙' } });
+    }
+  });
+  core.subscribeSlice('composer', ({ draft }, { rev }) => {
+    const result = core.debug({ cmd: 'slice', key: 'composer', path: 'draft' });
+    assert.equal(result.rev, rev);
+    assert.equal(result.value, draft);
+    drafts.push(draft);
+  });
+  core.start();
+  assert.deepEqual(drafts, ['', '你好🌙']);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(core.debug({ cmd: 'settle' }).settled, true);
+  core.debug({ cmd: 'trace_start' });
+  const step = core.dispatchBatch([
+    { type: 'edit_draft', text: 'a' }, { type: 'edit_draft', text: 'ab' },
+  ]);
+  assert.deepEqual(step.changed_slices, ['composer']);
+  assert.equal(messageRenders, 1);
+  assert.deepEqual(core.getViewModel(), core.getSlices());
+  assert.equal(core.debug({ cmd: 'stats' }).slice_misses, 1);
+  const before = core.getRev();
+  core.debug({ cmd: 'trace_stop' });
+  const replay = core.debug({ cmd: 'trace_replay' });
+  assert.equal(replay.verified, true);
+  assert.deepEqual(replay.view_model, core.getViewModel());
+  assert.equal(core.getRev(), before);
+  console.log(`chat slice conformance ok: ${process.argv[3]}`);
+}
+
 console.log(`web conformance ok: ${bundleArg}`);

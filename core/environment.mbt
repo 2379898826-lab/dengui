@@ -75,16 +75,17 @@ pub fn Environment::safe_height(self : Environment) -> Double {
 }
 
 ///|
-/// True on compact-width viewports (phones or narrow windows < 600pt).
+/// True when the host requests compact layout or a measured viewport
+/// has less than 600 logical units between its safe edges.
 pub fn Environment::is_compact(self : Environment) -> Bool {
   self.horizontal_size_class == "compact" ||
-  (self.viewport_width > 0.0 && self.viewport_width < 600.0)
+  (self.viewport_width > 0.0 && self.safe_width() < 600.0)
 }
 
 ///|
 fn env_number(obj : Map[String, Json], key : String) -> Double? {
   match obj.get(key) {
-    Some(Number(n, ..)) => Some(n)
+    Some(Number(n, ..)) if n.is_finite() => Some(n)
     _ => None
   }
 }
@@ -136,11 +137,20 @@ fn env_first_number(
   flat_key : String,
   nested_object : String,
   nested_key : String,
+  fallback? : String,
 ) -> Double? {
-  match env_number(obj, flat_key) {
-    Some(n) => Some(n)
-    None => env_nested_number(obj, nested_object, nested_key)
+  if env_number(obj, flat_key) is Some(n) && n >= 0 {
+    return Some(n)
   }
+  if env_nested_number(obj, nested_object, nested_key) is Some(n) && n >= 0 {
+    return Some(n)
+  }
+  if fallback is Some(key) &&
+    env_nested_number(obj, nested_object, key) is Some(n) &&
+    n >= 0 {
+    return Some(n)
+  }
+  None
 }
 
 ///|
@@ -148,6 +158,11 @@ fn env_first_number(
 /// Unknown or malformed facts fall back to conservative defaults.
 pub fn parse_environment(json : String) -> Environment {
   let parsed = @json.parse(json) catch { _ => return Environment::default() }
+  environment_from_json(parsed)
+}
+
+///|
+fn environment_from_json(parsed : Json) -> Environment {
   guard parsed is Object(obj) else { return Environment::default() }
   let base = Environment::default()
   {
@@ -157,20 +172,29 @@ pub fn parse_environment(json : String) -> Environment {
     viewport_height: env_first_number(
       obj, "viewport_height", "screen", "height",
     ).unwrap_or(base.viewport_height),
-    scale: env_first_number(obj, "scale", "screen", "scale").unwrap_or(
-      base.scale,
-    ),
+    scale: match env_first_number(obj, "scale", "screen", "scale") {
+      Some(n) if n > 0 => n
+      _ => base.scale
+    },
     safe_area_top: env_first_number(obj, "safe_area_top", "safe_area", "top").unwrap_or(
       0.0,
     ),
     safe_area_leading: env_first_number(
-      obj, "safe_area_leading", "safe_area", "left",
+      obj,
+      "safe_area_leading",
+      "safe_area",
+      "leading",
+      fallback="left",
     ).unwrap_or(0.0),
     safe_area_bottom: env_first_number(
       obj, "safe_area_bottom", "safe_area", "bottom",
     ).unwrap_or(0.0),
     safe_area_trailing: env_first_number(
-      obj, "safe_area_trailing", "safe_area", "right",
+      obj,
+      "safe_area_trailing",
+      "safe_area",
+      "trailing",
+      fallback="right",
     ).unwrap_or(0.0),
     keyboard_visible: match env_bool(obj, "keyboard_visible") {
       Some(v) => v
@@ -179,7 +203,10 @@ pub fn parse_environment(json : String) -> Environment {
     keyboard_bottom_inset: env_first_number(
       obj, "keyboard_bottom_inset", "keyboard", "bottom_inset",
     ).unwrap_or(0.0),
-    font_scale: env_number(obj, "font_scale").unwrap_or(base.font_scale),
+    font_scale: match env_number(obj, "font_scale") {
+      Some(n) if n > 0 => n
+      _ => base.font_scale
+    },
     color_scheme: env_string(obj, "color_scheme").unwrap_or(""),
     reduce_motion: env_bool(obj, "reduce_motion").unwrap_or(false),
     horizontal_size_class: env_string(obj, "horizontal_size_class").unwrap_or(

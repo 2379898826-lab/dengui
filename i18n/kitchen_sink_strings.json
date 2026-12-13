@@ -14,6 +14,22 @@
       }
     },
     {
+      "key": "app.done",
+      "values": {"en":"Done", "zh-Hans":"完成", "ja":"完了", "ar":"تم"}
+    },
+    {
+      "key": "app.cancel",
+      "values": {"en":"Cancel", "zh-Hans":"取消", "ja":"キャンセル", "ar":"إلغاء"}
+    },
+    {
+      "key": "app.retry",
+      "values": {"en":"Retry", "zh-Hans":"重试", "ja":"再試行", "ar":"إعادة المحاولة"}
+    },
+    {
+      "key": "auth.offline",
+      "values": {"en":"No connection", "zh-Hans":"网络未连接", "ja":"オフラインです", "ar":"لا يوجد اتصال"}
+    },
+    {
       "key": "auth.sign_in",
       "description": "Primary sign-in CTA",
       "values": {

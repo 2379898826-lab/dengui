@@ -1,0 +1,10 @@
+[
+  {"cmd":"requests","expect":{"items":[{"type":"subscription","id":1,"kind":"network"}]}},
+  {"cmd":"resolve","rev":"current","id":1,"kind":"network","result":{"online":false}},
+  {"cmd":"content","expect":{"title":{"text":"Offline"}}},
+  {"cmd":"resolve","rev":"current","id":1,"kind":"network","result":{"online":true}},
+  {"cmd":"content","expect":{"title":{"text":"Online"}}},
+  {"cmd":"activate","id":"stop","rev":"current"},
+  {"cmd":"requests","expect":{"total":0}},
+  {"cmd":"content","expect":{"title":{"text":"Stopped"}}}
+]

@@ -1,8 +1,422 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import DenguiApple
 
 final class DengSemanticUITests: XCTestCase {
+  func testStyledTonesRespectTheActivePalette() {
+    let p = DengUiPalette(page: 0, surface: 1, ink: 0x151637, muted: 0x424551,
+                          accent: 0x56112c, hero: 0, on_hero: 1, highlight: 2)
+    XCTAssertEqual(DengUiTone.default.color(in: p), Color(rgb: p.ink))
+    XCTAssertEqual(DengUiTone.secondary.color(in: p), Color(rgb: p.muted))
+    XCTAssertEqual(DengUiTone.accent.color(in: p), Color(rgb: p.accent))
+    XCTAssertEqual(DengUiTone.positive.color(in: p), Color(rgb: p.accent))
+    XCTAssertEqual(DengUiTone.positive.color(in: nil), .green)
+    XCTAssertEqual(DengUiTone.accent.color(in: nil), .accentColor)
+  }
+
+  func testGraphicsPreserveSeriesAndRejectInvalidShapes() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/driver/fixtures/graphics/__snapshot__/graphics.json")
+    let data = try Data(contentsOf: url)
+    let page = try JSONDecoder().decode(DengUiScreen.self, from: data)
+    guard case .graphic(let area) = page.sections[0].items[0],
+          case .graphic(let bars) = page.sections[1].items[0] else {
+      return XCTFail("missing graphics")
+    }
+    XCTAssertEqual(area.values?.count, 14)
+    XCTAssertEqual(area.shapes.last?.kind, .dot)
+    XCTAssertEqual(area.shapes.last?.points, [CGPoint(x: 976, y: 82)])
+    XCTAssertEqual(bars.values?.first, 10)
+    XCTAssertEqual(bars.shapes.filter { $0.kind == .fill }.count, 13)
+    XCTAssertEqual(try JSONDecoder().decode(DengUiScreen.self,
+      from: JSONEncoder().encode(page)), page)
+    let source = String(decoding: data, as: UTF8.self)
+    for bad in ["[1001,60]", "[-1,60]", "[1.5,60]", "[1,2,3]"] {
+      let edited = source.replacingOccurrences(of: "[24,60]", with: bad)
+      XCTAssertNotEqual(edited, source)
+      XCTAssertThrowsError(try JSONDecoder().decode(DengUiScreen.self, from: Data(edited.utf8)))
+    }
+    let short = source.replacingOccurrences(of: "\"height\":144", with: "\"height\":48")
+    for (key, bad) in [("\"size\":8", "\"size\":24"), ("\"opacity\":15", "\"opacity\":101"),
+                       ("\"values\":[22", "\"values\":[2147483648")] {
+      let edited = short.replacingOccurrences(of: key, with: bad)
+      XCTAssertNotEqual(edited, short)
+      XCTAssertThrowsError(try JSONDecoder().decode(DengUiScreen.self, from: Data(edited.utf8)))
+    }
+  }
+
+  func testNavigationUsesTheMoonBitSectionExactlyOnce() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/driver/fixtures/navigation/__snapshot__/navigation.json")
+    var page = try JSONDecoder().decode(DengUiScreen.self, from: Data(contentsOf: url))
+    let nav = try XCTUnwrap(page.destinations)
+    XCTAssertTrue(nav.rail)
+    XCTAssertEqual(nav.spec.railWidth, 208)
+    XCTAssertEqual(nav.spec.selected, "today")
+    XCTAssertEqual(nav.buttons.map(\.id), ["today", "saved", "profile"])
+    XCTAssertEqual(nav.buttons[1].icon?.sfSymbolName, "bookmark")
+    func cards(_ screen: DengUiScreen) -> [String] {
+      screen.groups(width: 816, scale: 1, reduceMotion: true).flatMap { $0.sections.map(\.id) }
+    }
+    XCTAssertEqual(cards(page), ["body"])
+    page.navigation = .init(section: "routes", selected: "unknown", railWidth: 0)
+    XCTAssertNil(page.destinations)
+    XCTAssertEqual(cards(page), ["routes", "body"])
+    page.navigation = .init(section: "routes", selected: "profile", railWidth: 0)
+    XCTAssertEqual(page.destinations?.rail, false)
+    XCTAssertEqual(cards(page), ["body"])
+    page.navigation = nil
+    XCTAssertEqual(cards(page), ["routes", "body"])
+  }
+
+  func testResponsiveGridMatchesMoonBit() throws {
+    struct Sample: Decodable {
+      let width: CGFloat
+      let font_scale: CGFloat
+      let reduce_motion: Bool
+      let columns: Int
+      let column_width: CGFloat
+      let ms: Int
+    }
+    struct Fixture: Decodable {
+      let page: DengUiScreen
+      let cases: [Sample]
+    }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/__snapshot__/grid.json")
+    let data = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+    let style = try XCTUnwrap(data.page.style)
+    XCTAssertFalse(data.cases.isEmpty)
+    for item in data.cases {
+      let groups = data.page.groups(width: item.width, scale: item.font_scale, reduceMotion: item.reduce_motion)
+      XCTAssertEqual(groups.count, 2)
+      let grid = try XCTUnwrap(groups.last)
+      XCTAssertEqual(grid.columns, item.columns, "width \(item.width), scale \(item.font_scale)")
+      XCTAssertEqual(grid.motion?.ms ?? 0, item.ms)
+      let total = min(CGFloat(style.max_width), item.width) - CGFloat(style.inset * 2)
+      let space = CGFloat(style.gap * (grid.columns - 1))
+      XCTAssertEqual((total - space) / CGFloat(grid.columns), item.column_width, accuracy: 0.001)
+    }
+  }
+
+  func testProgressMatchesMoonBitCountsAndRejectsInvalidRanges() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/driver/fixtures/progress/__snapshot__/progress.json")
+    let page = try JSONDecoder().decode(DengUiScreen.self, from: Data(contentsOf: url))
+    let items = page.sections[0].items
+    XCTAssertEqual(items[0], .progress(id: "transfer", title: .literal("Photo upload"),
+                                      label: .literal("25%"), completed: 1, total: 4))
+    XCTAssertEqual(items[1], .progress(id: "queue", title: .literal("Library scan"),
+                                      label: .literal("Preparing"), completed: nil, total: 100))
+    for item in items.prefix(2) {
+      let bytes = try JSONEncoder().encode(item)
+      XCTAssertEqual(try JSONDecoder().decode(DengUiItem.self, from: bytes), item)
+    }
+    let data = try JSONEncoder().encode(items[0])
+    var raw = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    for invalid: Any in [-1, 5, 1.5, "1"] {
+      raw["completed"] = invalid
+      let bytes = try JSONSerialization.data(withJSONObject: raw)
+      XCTAssertThrowsError(try JSONDecoder().decode(DengUiItem.self, from: bytes))
+    }
+    raw["completed"] = nil
+    let missing = try JSONSerialization.data(withJSONObject: raw)
+    XCTAssertThrowsError(try JSONDecoder().decode(DengUiItem.self, from: missing))
+  }
+
+  func testModelSheetUsesTheCurrentDetailAndDismissesWithATypedEvent() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/driver/fixtures/__snapshot__/detail.json")
+    var page = try JSONDecoder().decode(DengUiScreen.self, from: Data(contentsOf: url))
+    XCTAssertEqual(page.requestedSheet, "detail-3")
+    XCTAssertNil(page.inlineDetail)
+    let splitURL = url.deletingLastPathComponent().appendingPathComponent("split.json")
+    let split = try JSONDecoder().decode(DengUiScreen.self, from: Data(contentsOf: splitURL))
+    XCTAssertEqual(split.inlineDetail, page.requestedSheet)
+    XCTAssertEqual(split.presentation?.onDismiss, page.presentation?.onDismiss)
+    XCTAssertEqual(split.sheetRows, page.sheetRows)
+    XCTAssertEqual(page.sheetRows?["detail-3"], "lines")
+    let event = try XCTUnwrap(page.dismissalEvent(for: "detail-3"))
+    let wire = try JSONSerialization.jsonObject(with: Data(event.utf8)) as? NSDictionary
+    XCTAssertEqual(wire, ["event": ["Close", 3]] as NSDictionary)
+    XCTAssertNil(page.dismissalEvent(for: "detail-4"))
+    page.presentation = .init(id: "detail-3", onDismiss: .object([:]))
+    XCTAssertNil(page.requestedSheet)
+  }
+
+  func testMultilineEditsUseSeparateEventsAndValidatedLineBounds() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/driver/fixtures/navigation/__snapshot__/fields.json")
+    let data = try Data(contentsOf: url)
+    let page = try JSONDecoder().decode(DengUiScreen.self, from: data)
+    let note = try XCTUnwrap(page.sections.last?.items.last)
+    XCTAssertEqual(note.listIdentity, "text_area_note")
+    guard case .textField("note", _, _, _, false, 2, 5) = note else { return XCTFail("Line bounds") }
+    XCTAssertEqual(note.edit("山\r\n月🌙\r")?.eventJson, .object([
+      "$dengui_text_area": .object(["id": .string("note"), "value": .string("山\n月🌙\n")])
+    ]))
+    let encoded = try JSONEncoder().encode(note)
+    XCTAssertEqual(try JSONDecoder().decode(DengUiItem.self, from: encoded), note)
+    var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    raw["disabled"] = true
+    let locked = try JSONDecoder().decode(DengUiItem.self, from: JSONSerialization.data(withJSONObject: raw))
+    XCTAssertNil(locked.edit("no"))
+    for invalid in [1, 65, 3.5] {
+      raw["max_lines"] = invalid
+      let malformed = try JSONSerialization.data(withJSONObject: raw)
+      XCTAssertThrowsError(try JSONDecoder().decode(DengUiItem.self, from: malformed))
+    }
+  }
+
+  func testTextFieldsMatchMoonBitEvents() throws {
+    struct Fixture: Decodable { let screen: DengUiScreen; let edit: JSONValue }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/rows/__snapshot__/inventory.json")
+    let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+    let fields = fixture.screen.sections[0].items
+    let query = try XCTUnwrap(fields.first { $0.listIdentity == "text_field_query" })
+    let fixed = try XCTUnwrap(fields.first { $0.listIdentity == "text_field_fixed" })
+    XCTAssertEqual(query.edit("月\r\n光🌙")?.eventJson, fixture.edit)
+    XCTAssertNil(fixed.edit("change"))
+    XCTAssertEqual(try JSONDecoder().decode(DengUiItem.self, from: JSONEncoder().encode(query)), query)
+  }
+
+  @MainActor
+  func testReaderSubscriptionMatchesSnapshot() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../demos/reading/__snapshot__/journal.json")
+    let fixture = try String(contentsOf: url, encoding: .utf8)
+    let steps = (1...100).map { i in
+      let screen = fixture.replacingOccurrences(of: "Reading journal", with: "Journal \(i)")
+      return #"{"rev":\#(i),"changed":true,"slices":{"journal":\#(screen)},"effects":[],"pending_effects":0}"#
+    }
+    let subscribed = DengCore<JSONValue>(initial: .null)
+    let snapshots = DengCore<JSONValue>(initial: .null)
+    let box = subscribed.slice("journal", initial: DengUiScreen.empty)
+    for step in steps.prefix(2) {
+      subscribed.applyBridgeStepJSON(step)
+      snapshots.applyStepJSON(step)
+      XCTAssertEqual(subscribed.slices, snapshots.slices)
+      XCTAssertEqual(box.value, snapshots.decodeSlice("journal", as: DengUiScreen.self))
+    }
+    XCTAssertEqual(box.value.title, .literal("Journal 2"))
+    guard ProcessInfo.processInfo.environment["DENGUI_MEASURE_READER"] == "1" else { return }
+
+    // Rotate the starting position, then compare the same steps with and
+    // without the large-snapshot optimization. No bridge, UI or timed IO.
+    var snapshot: DengUiScreen?
+    func batch(_ observe: Bool, bridge: Bool) -> Double {
+      let core = observe ? subscribed : snapshots
+      let start = DispatchTime.now().uptimeNanoseconds
+      for step in steps {
+        if bridge { core.applyBridgeStepJSON(step) } else { core.applyStepJSON(step) }
+        if !observe { snapshot = core.decodeSlice("journal", as: DengUiScreen.self) }
+      }
+      return Double(DispatchTime.now().uptimeNanoseconds - start) / Double(steps.count) / 1e6
+    }
+    for i in 0..<12 {
+      var samples = [Double](repeating: 0, count: 4)
+      for offset in 0..<4 {
+        let j = (i + offset) % 4
+        samples[j] = batch(j.isMultiple(of: 2), bridge: j >= 2)
+      }
+      XCTAssertEqual(subscribed.slices, snapshots.slices)
+      XCTAssertEqual(snapshot, box.value)
+      XCTAssertEqual(box.value.title, .literal("Journal 100"))
+      print("Reader batch \(i) ms/update \(samples)")
+    }
+  }
+
+  func testSectionChangesFollowMoonBitTimeline() throws {
+    struct Sample: Decodable {
+      let time: Double
+      let ids, reveal: [String]
+      let changed, animate: Bool
+    }
+    struct Timeline: Decodable {
+      let motion: DengUiMotion
+      let samples: [Sample]
+    }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/__snapshot__/row_motion.json")
+    let timeline = try JSONDecoder().decode(Timeline.self, from: Data(contentsOf: url))
+    let clock = DengRowChanges()
+    var previous: [String]?
+    for sample in timeline.samples {
+      // SwiftUI transaction(value:) fires only for a change after mount.
+      let changed = previous != nil && previous != sample.ids
+      XCTAssertEqual(changed, sample.changed)
+      let animate = changed && clock.shouldAnimate(sample.ids, motion: timeline.motion, now: sample.time)
+      XCTAssertEqual(animate, sample.animate)
+      XCTAssertEqual(animate ? sample.ids.filter { previous?.contains($0) != true } : [], sample.reveal)
+      previous = sample.ids
+    }
+  }
+
+  func testStructuralAnimationRestartsAfterQuietInterval() {
+    let motion = DengUiMotion(ms: 180, curve: .EaseInOut, fade: true, rise: 0, scale: 97)
+    let changes = DengRowChanges()
+    XCTAssertTrue(changes.shouldAnimate(["one"], motion: motion, now: 0))
+    XCTAssertFalse(changes.shouldAnimate(["two", "one"], motion: motion, now: 100))
+    // Re-evaluating one transaction must neither restart it nor extend the burst.
+    XCTAssertFalse(changes.shouldAnimate(["two", "one"], motion: motion, now: 190))
+    XCTAssertTrue(changes.shouldAnimate(["one", "two"], motion: motion, now: 280))
+    XCTAssertFalse(changes.shouldAnimate(["two"], motion: motion, now: 459))
+    XCTAssertTrue(DengRowChanges().shouldAnimate(["two"], motion: motion, now: 460))
+    XCTAssertFalse(changes.shouldAnimate(["two"], motion: nil, now: 461))
+    XCTAssertTrue(changes.shouldAnimate(["one"], motion: motion, now: 462))
+  }
+
+  func testMoonBitMotionFrames() throws {
+    struct Frame: Decodable { let opacity, offset_y, scale, progress: Double }
+    struct Sample: Decodable { let elapsed: Double; let frame: Frame }
+    struct Example: Decodable { let motion: DengUiMotion; let samples: [Sample]; let burst: Frame }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/__snapshot__/motion.json")
+    let cases = try JSONDecoder().decode([Example].self, from: Data(contentsOf: url))
+    XCTAssertEqual(cases.count, 4)
+    for example in cases {
+      let motion = example.motion
+      for sample in example.samples {
+        let p = motion.shouldReveal(after: nil)
+          ? motion.timing.value(at: sample.elapsed / Double(motion.ms)) : 1
+        let frame = motion.transform(p)
+        XCTAssertEqual(p, sample.frame.progress, accuracy: 0.001)
+        XCTAssertEqual(frame.opacity, sample.frame.opacity, accuracy: 0.001)
+        XCTAssertEqual(frame.y, sample.frame.offset_y, accuracy: 0.01)
+        XCTAssertEqual(frame.scale, sample.frame.scale, accuracy: 0.001)
+      }
+      XCTAssertEqual(motion.shouldReveal(after: 100), example.burst.progress == 0)
+      XCTAssertEqual(motion.shouldReveal(after: Double(motion.ms)), motion.ms > 0)
+    }
+  }
+
+  @MainActor
+  func testHistoryPageCache() async throws {
+    struct Fixture: Decodable {
+      let screen: DengUiScreen
+      let source: DengRowDescriptor
+    }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../demos/reading/__snapshot__/history.json")
+    let data = try Data(contentsOf: url)
+    let fixture = try JSONDecoder().decode(Fixture.self, from: data)
+    XCTAssertEqual(fixture.screen.sheetRows?["history"], "entries")
+    XCTAssertNil(fixture.screen.rowSource)
+    var screen = fixture.screen
+    screen.rowSource = "catalog"
+    let wire = try JSONEncoder().encode(screen)
+    XCTAssertTrue(String(decoding: wire, as: UTF8.self).contains("\"row_source\":\"catalog\""))
+    XCTAssertEqual(try JSONDecoder().decode(DengUiScreen.self, from: wire), screen)
+    let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var page = try XCTUnwrap(root["page"] as? [String: Any])
+    let source = fixture.source
+    let cache = DengRowCache(key: "entries")
+    var requests = 0
+    func load(_ offset: Int, _ limit: Int, _ generation: Int) -> Data? {
+      requests += 1
+      return try? JSONSerialization.data(withJSONObject: page)
+    }
+    for i in 0..<16 {
+      guard case .actionRow(let id, _, _, _, _, _, _, _, _, let action) = cache.row(i, in: source, load: load)
+      else { return XCTFail("Missing row") }
+      XCTAssertEqual(id, "entry-\(3000-i)")
+      XCTAssertTrue(action.encodedEventString()?.contains("$dengui_row") == true)
+    }
+    XCTAssertNil(cache.row(-1, in: source, load: load))
+    XCTAssertNil(cache.row(3000, in: source, load: load))
+    XCTAssertEqual(requests, 1)
+    XCTAssertNil(cache.row(16, in: source, load: load))
+    let next = DengRowDescriptor(count: 3000, generation: 3)
+    XCTAssertNil(cache.row(0, in: next, load: load))
+    page["generation"] = 3
+    // Outer metadata changed but the action references are stale.
+    XCTAssertNil(cache.row(0, in: next, load: load))
+    let rows = try XCTUnwrap(page["items"] as? [[String: Any]])
+    let plain = rows.map { item in
+      var copy = item
+      copy["kind"] = "row"
+      copy.removeValue(forKey: "action")
+      return copy
+    }
+    page["items"] = plain
+    XCTAssertNotNil(cache.row(0, in: next, load: load))
+    XCTAssertEqual(requests, 5)
+    page["offset"] = 2992
+    XCTAssertNil(cache.row(2999, in: next, load: load))
+    page["items"] = Array(plain.prefix(8))
+    XCTAssertNotNil(cache.row(2999, in: next, load: load))
+    page["items"] = Array(repeating: ["kind":"divider"], count: 16)
+    page["offset"] = 16
+    XCTAssertNil(cache.row(16, in: next, load: load))
+    page["generation"] = 2
+    page["offset"] = 0
+    page["items"] = rows
+    XCTAssertNil(DengRowCache(key: "different").row(0, in: source, load: load))
+    page["items"] = Array(rows.reversed())
+    XCTAssertNil(DengRowCache(key: "entries").row(0, in: source, load: load))
+  }
+
+  func testMoonBitJournalSnapshot() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../demos/reading/__snapshot__/journal.json")
+    let screen = try JSONDecoder().decode(DengUiScreen.self, from: Data(contentsOf: root))
+    XCTAssertEqual(screen.id, "journal")
+    let style = try XCTUnwrap(screen.style)
+    XCTAssertEqual(style.light.hero, 0x133d38)
+    XCTAssertEqual(style.motion_ms, 220)
+    XCTAssertEqual(style.columns(width: 771, scale: 1), 1)
+    XCTAssertEqual(style.columns(width: 772, scale: 1), 2)
+    XCTAssertEqual(style.columns(width: 1024, scale: 1.5), 1)
+    let wide = screen.groups(width: 1024, scale: 1, reduceMotion: false)
+    XCTAssertEqual(wide.map(\.columns), [2, 1])
+    XCTAssertEqual(wide.map { $0.sections.map(\.id) }, [["summary", "settings"], ["recent"]])
+    XCTAssertEqual(wide.first?.motion?.rise, 6)
+    XCTAssertEqual(wide.last?.motion?.scale, 97)
+    XCTAssertEqual(wide.last?.motion?.curve, .EaseInOut)
+    let compact = screen.groups(width: 1024, scale: 1.5, reduceMotion: true)
+    XCTAssertEqual(compact.map(\.columns), [1, 1])
+    XCTAssertTrue(compact.allSatisfy { $0.motion == nil })
+    var invalid = screen
+    invalid.layout = Array(screen.layout!.prefix(1))
+    XCTAssertEqual(invalid.groups(width: 1024, scale: 1, reduceMotion: false)
+      .flatMap { $0.sections.map(\.id) }, screen.sections.map(\.id))
+    let items = screen.sections.flatMap(\.items)
+    let options = items.compactMap { item -> [DengUiOption]? in
+      guard case .picker("goal", _, _, _, let choices) = item else { return nil }
+      return choices
+    }
+    let goal = try XCTUnwrap(options.first?.first?.action.encodedEventString())
+    XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: Data(goal.utf8)),
+                   .object(["event": .array([.string("SetGoal"), .string("Twenty")])]))
+    let sheet = try XCTUnwrap(screen.sheets.first)
+    guard case .button(let reset) = sheet.sections.last?.items.last else {
+      return XCTFail("Expected a reset button")
+    }
+    XCTAssertEqual(reset.action.eventJson, .object(["event": .string("Reset")]))
+    XCTAssertEqual(reset.action.confirm?.destructive, true)
+    XCTAssertTrue(reset.action.dismissSheet)
+  }
+
+  @MainActor
+  func testConfirmationAppliesToAllControlsAndIsConsumedOnce() async {
+    let plain = DengUiAction(eventJson: nil, openSheet: "details", dismissSheet: false, confirm: nil)
+    let cfg = DengUiConfirm(title: .literal("Clear?"), body: nil, confirmLabel: .literal("Clear"),
+                            cancelLabel: nil, destructive: true)
+    let guarded = DengUiAction(eventJson: nil, openSheet: nil, dismissSheet: true, confirm: cfg)
+    var gate = DengActionGate()
+    XCTAssertEqual(gate.request(plain), plain)
+    XCTAssertNil(gate.request(guarded))
+    XCTAssertNil(gate.request(plain))
+    XCTAssertEqual(gate.pending, guarded)
+    gate.cancel()
+    XCTAssertNil(gate.accept())
+    XCTAssertNil(gate.request(guarded))
+    XCTAssertEqual(gate.accept(), guarded)
+    XCTAssertNil(gate.accept())
+  }
+
   func testDecodesFullSemanticScreenWithConfirmAndSheet() throws {
     let raw = """
     {

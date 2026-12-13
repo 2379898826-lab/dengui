@@ -52,6 +52,7 @@ test "bridge unregistered returns error json and registered routes round trips" 
   // Before registration, calls must return structured error JSON cleanly.
   let pre = @bridge.snapshot()
   assert_true(pre.contains("\"ok\":false"))
+  assert_true(@bridge.read_rows("rows", 0, 1, 1).contains("\"ok\":false"))
 
   let _ = @bridge.register(mini_spec())
   let snap = @bridge.snapshot()
@@ -76,4 +77,44 @@ test "bridge unregistered returns error json and registered routes round trips" 
 
   let dbg = @bridge.debug("{\"cmd\":\"ping\"}")
   assert_true(dbg.contains("\"pong\":true"))
+
+  let sliced = @core.Core::with_slices(
+    mini_spec(),
+    {
+      "count": @core.Slice::select(fn(m, _) { m.value }, fn(v) {
+        Json::number(v.to_double())
+      }),
+    },
+    mirror=true,
+  )
+  @bridge.register_core(sliced)
+  assert_true(@bridge.snapshot().contains("\"count\":0"))
+  assert_true(@bridge.dispatch("{\"type\":\"bump\"}").contains("\"count\":1"))
+  assert_eq(sliced.model().value, 1)
+  let lazy_core = @core.Core::with_slices(mini_spec(), {
+    "rows": @core.Slice::rows(fn(m, _) { m.value }, count=fn(_) { 10 }, item=fn(
+      k,
+      i,
+    ) {
+      Json(k + i)
+    }),
+  })
+  @bridge.register_core(lazy_core)
+  ignore(@bridge.snapshot())
+  assert_true(@bridge.read_rows("rows", 2, 2, 1).contains("\"items\":[2,3]"))
+  ignore(@bridge.dispatch("{\"type\":\"bump\"}"))
+  assert_true(@bridge.read_rows("rows", 2, 2, 1).contains("\"ok\":false"))
+  assert_true(@bridge.read_rows("rows", 2, 2, 2).contains("\"items\":[3,4]"))
+  for
+    (offset, limit, generation) in [
+      (2, 2, 2),
+      (2, 2, 1),
+      (-1, 1, 2),
+      (10, 3, 2),
+    ] {
+    assert_eq(
+      @bridge.read_rows_value("rows", offset, limit, generation).stringify(),
+      @bridge.read_rows("rows", offset, limit, generation),
+    )
+  }
 }

@@ -1,0 +1,1133 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+}
+----
+
+///|
+async fn execute(
+  cwd : String,
+  program : String,
+  args : Array[String],
+  reject~ : Bool = false,
+  extra_env~ : Map[String, String] = {},
+) -> String {
+  let r = @process.run(
+    program,
+    args,
+    cwd~,
+    extra_env~,
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=_ => true,
+  )
+  if (r.exit_code != 0) != reject {
+    fail(
+      program +
+      " " +
+      args.join(" ") +
+      " unexpected status \{r.exit_code}\n" +
+      r.stderr_text(),
+    )
+  }
+  r.stdout_text().trim().to_owned()
+}
+
+///|
+async fn build_cli(root : String) -> String {
+  let log = execute(root, "moon", [
+    "build", "-q", "--target", "native", "--output-json", "scripts/cmd/dengui",
+  ])
+  for line in log.split("\n") {
+    if (@json.parse(line.to_owned()) catch { _ => Json::null() })
+      is {
+        "$message_type": "artifact",
+        "package": "dengui/scripts/cmd/dengui",
+        "path": String(path),
+        ..
+      } {
+      return @fs.realpath(path)
+    }
+  }
+  fail("No native CLI artifact")
+}
+
+///|
+async fn test_inspect(cli : String, dir : String) -> Unit {
+  let result = @json.parse(
+    execute(dir, cli, [
+      "inspect", "--width", "900", "--font-scale", "1.5", "--reduce-motion",
+    ]),
+  )
+  guard result
+    is {
+      "ok": true,
+      "steps": [
+        _,
+        { "groups": [{ "columns": 1, "motion": { "ms": 0, .. }, .. }], .. },
+        { "title": { "text": "书 & <Day>", .. }, .. },
+      ],
+      "ui": { "controls": [_, _, _], .. },
+      ..
+    } &&
+    !result.stringify().contains("event_json") else {
+    fail("unexpected UI inspection: \{result.stringify()}")
+  }
+  let commands : Json = [
+    {
+      "cmd": "layout",
+      "width": 900,
+      "expect": { "groups": [{ "columns": 2 }] },
+    },
+    { "cmd": "edit", "rev": 1, "id": "label", "value": "Pages" },
+    { "cmd": "activate", "rev": "current", "id": "add" },
+    { "cmd": "content", "limit": 1 },
+    { "cmd": "activate", "rev": "current", "id": "reset" },
+    { "cmd": "cancel", "rev": "current" },
+    { "cmd": "control", "id": "label", "expect": { "value": "Pages" } },
+  ]
+  let bad : Json = [
+    {
+      "cmd": "layout",
+      "width": 390,
+      "expect": { "groups": [{ "columns": 2 }] },
+    },
+    { "cmd": "activate", "rev": 1, "id": "add" },
+  ]
+  let failed = @json.parse(
+    execute(dir, cli, ["inspect", "--commands", bad.stringify()], reject=true),
+  )
+  guard failed
+    is {
+      "failed_step": 0,
+      "steps": [{ "mismatch": "/groups/0/columns", .. }],
+      ..
+    } else {
+    fail("expected an exact assertion path and no later activation")
+  }
+  @fs.write_text(dir + "/steps.json", commands.stringify())
+  let replay = @json.parse(
+    execute(dir, cli, ["inspect", "--script", "steps.json"]),
+  )
+  guard replay
+    is {
+      "ok": true,
+      "steps": [
+        { "groups": [{ "columns": 2, .. }], .. },
+        _,
+        _,
+        {
+          "items": [
+            {
+              "item": { "items": [{ "value": { "text": "1", .. }, .. }], .. },
+              ..
+            },
+          ],
+          ..
+        },
+        { "confirm": { "destructive": true, .. }, .. },
+        { "confirm": Null, .. },
+        { "value": "Pages", .. },
+      ],
+      ..
+    } else {
+    fail("unexpected replay: \{replay.stringify()}")
+  }
+  let stale = execute(
+    dir,
+    cli,
+    ["inspect", "--commands", "{\"cmd\":\"activate\",\"id\":\"add\",\"rev\":0}"],
+    reject=true,
+  )
+  guard @json.parse(stale)
+    is { "ok": false, "steps": [{ "ok": false, .. }], .. } else {
+    fail("expected a stale-revision report")
+  }
+  println(
+    "Headless layout, guarded actions, edits, confirmation and stale command checks passed",
+  )
+}
+
+///|
+async fn test_interactive(cli : String, dir : String) -> Unit {
+  ignore(
+    execute(dir, cli, ["inspect", "--stdio", "--commands", "{}"], reject=true),
+  )
+  @async.with_timeout(60000, () => {
+    @async.with_task_group() <| group => {
+      let child = @process.spawn(
+        group,
+        cli,
+        ["inspect", "--stdio", "--width", "920", "--height", "610"],
+        cwd=dir,
+        stdin=FeedFromParent,
+        stdout=Collect,
+        stderr=Inherit,
+      )
+      async fn line(input : String) -> Json {
+        child.stdin.write(@utf8.encode(input + "\n"))
+        guard child.stdout.text.read_line() is Some(text) else {
+          fail("closed inspection session")
+        }
+        @json.parse(text)
+      }
+      guard line("{\"cmd\":\"layout\"}")
+        is { "rev": rev, "groups": [{ "columns": 2, .. }], .. } else {
+        fail("missing initial layout")
+      }
+      let multiline : Json = {
+        "cmd": "edit",
+        "id": "label",
+        "value": "海\n风",
+        "rev": rev,
+      }
+      guard line(multiline.stringify()) is { "ok": false, "rev": same, .. } &&
+        same == rev else {
+        fail("single-line field accepted a newline")
+      }
+      let edit : Json = {
+        "cmd": "edit",
+        "id": "label",
+        "value": "海\"风🌙",
+        "rev": rev,
+      }
+      guard line(edit.stringify()) is { "ok": true, "rev": next, .. } &&
+        next != rev &&
+        line(edit.stringify()) is { "ok": false, "rev": stale, .. } &&
+        stale == next &&
+        line("not JSON") is { "ok": false, "rev": same, .. } &&
+        same == next &&
+        line("{\"cmd\":\"activate\",\"id\":\"add\",\"rev\":\"current\"}")
+        is { "ok": false, .. } &&
+        line("{\"cmd\":\"control\",\"id\":\"label\"}")
+        is { "value": "海\"风🌙", .. } else {
+        fail("interactive commands changed the wrong state")
+      }
+      let discover = line("{\"cmd\":\"actions\",\"id\":\"add\"}")
+      guard discover is { "items": [{ "command": add, .. }], "total": 1, .. } &&
+        add == { "cmd": "activate", "id": "add", "rev": next } &&
+        !discover.stringify().contains("event_json") else {
+        fail("missing action template")
+      }
+      guard line(add.stringify()) is { "ok": true, .. } &&
+        line(add.stringify()) is { "ok": false, .. } &&
+        line("{\"cmd\":\"control\",\"id\":\"reset\"}")
+        is { "control": { "disabled": false, .. }, .. } else {
+        fail("interactive state did not survive a rejected command")
+      }
+      child.stdin.close()
+      guard child.stdout.text.read_line() is None && child.wait() == 0 else {
+        fail("unexpected output at EOF")
+      }
+    }
+  })
+  println(
+    "Interactive inspection returned before EOF and rejected stale mutations",
+  )
+}
+
+///|
+async fn test_locales(root : String, cli : String, temp : String) -> Unit {
+  let dir = temp + "/locale-test"
+  let src = dir + "/strings.mbt"
+  let generate = ["i18n", "i18n/kitchen_sink_strings.json", "--mbt", src]
+  ignore(execute(root, cli, generate))
+  ignore(execute(root, cli, generate + ["--check"]))
+  ignore(
+    execute(root, cli, [
+      "i18n",
+      "i18n/fixtures/labels.json",
+      "--mbt",
+      dir + "/labels.mbt",
+    ]),
+  )
+  @fs.write_text(dir + "/moon.mod", "name = \"example/locale\"\n")
+  @fs.write_text(dir + "/moon.pkg", "")
+  @fs.write_text(
+    dir + "/strings_wbtest.mbt",
+    @fs.read_text(root + "/i18n/fixtures/strings_wbtest.mbt.in"),
+  )
+  for target in ["native", "js", "wasm-gc"] {
+    ignore(execute(dir, "moon", ["test", "--target", target, "--deny-warn"]))
+  }
+  let source = temp + "/localized.mbt"
+  @fs.write_text(
+    source,
+    @fs.read_text(src) +
+    "\n" +
+    @fs.read_text(root + "/i18n/fixtures/page.mbt.in"),
+  )
+  let report = @json.parse(
+    execute(root, cli, [
+      "inspect", "--source", source, "--width", "390", "--locale", "zh_Hans_CN",
+      "--color-scheme", "dark",
+    ]),
+  )
+  guard report
+    is {
+      "ok": true,
+      "steps": [
+        { "locale": "zh-Hans-CN", "color_scheme": "dark", .. },
+        _,
+        { "screen": "zh-Hans", "title": { "text": "全功能示例", .. }, .. },
+      ],
+      ..
+    } &&
+    report.stringify().contains("欢迎，Kai！你有 3 条未读") else {
+    fail("headless locale did not reach the page")
+  }
+  let windows = @json.parse(
+    execute(root, cli, [
+      "verify",
+      "--source",
+      source,
+      "--matrix",
+      "i18n/fixtures/windows.json",
+      "--out",
+      temp + "/languages",
+    ]),
+  )
+  guard windows is { "ok": true, "count": 4, .. } else {
+    fail("localized window checks failed")
+  }
+  test_preview(root, cli, temp, source, "language")
+  println(
+    "Typed messages, live language changes, system labels, RTL and logical safe area passed",
+  )
+}
+
+///|
+async fn test_preview(
+  root : String,
+  cli : String,
+  temp : String,
+  source : String,
+  name : String,
+) -> Unit {
+  let out = temp + "/\{name}-web"
+  let args = ["build", "web", "--source", source, "--out", out]
+  if @env.get_env_var("DENGUI_ESBUILD") is Some(tool) && tool != "" {
+    args.push("--minify")
+  }
+  ignore(execute(root, cli, args))
+  let page = out + "/\{name}.html"
+  let checks = @fs.read_text(root + "/hosts/web/\{name}.test.html")
+  @fs.write_text(
+    page,
+    @fs.read_text(out + "/preview.html").replace(
+      old="</body>",
+      new=checks + "</body>",
+    ),
+  )
+  let dump = execute(
+    root,
+    @env.get_env_var("CHROME_BIN").unwrap_or("google-chrome"),
+    [
+      "--headless",
+      "--no-first-run",
+      "--disable-background-networking",
+      "--dump-dom",
+      "--window-size=1100,860",
+      "--user-data-dir=" + out + "/chrome",
+      "file://" + page,
+    ],
+  )
+  guard dump.contains("data-\{name}-result=\"pass\"") else {
+    fail("\{name} failed: " + dump[:dump.length().min(280)].to_owned())
+  }
+}
+
+///|
+async fn test_navigation(
+  root : String,
+  cli : String,
+  temp : String,
+  nav : String,
+) -> Unit {
+  test_preview(root, cli, temp, nav + ".mbt", "navigation")
+  let result = @json.parse(
+    execute(root, cli, [
+      "verify",
+      "--source",
+      nav + ".mbt",
+      "--matrix",
+      "ui/driver/fixtures/navigation/windows.json",
+      "--out",
+      temp + "/navigation-gallery",
+      "--keep-going",
+    ]),
+  )
+  guard result is { "ok": true, "count": 9, .. } else {
+    fail("navigation window checks failed")
+  }
+  println(
+    "Real Web navigation, modal actions, RTL keys, editing and responsive rail passed",
+  )
+}
+
+///|
+async fn test_web(root : String, cli : String, dir : String) -> Unit {
+  let report = @json.parse(
+    execute(root, cli, ["build", "web", "--project", dir]),
+  )
+  guard report is { "artifact": String(html), "slice": "main", .. } else {
+    fail("missing Web artifact")
+  }
+  let preview = @fs.read_text(html)
+  guard preview.contains("书 &amp; &lt;Day&gt;") else {
+    fail("unescaped title")
+  }
+  ignore(execute(dir, cli, ["build", "android", "--minify"], reject=true))
+  ignore(
+    execute(dir, cli, ["build", "web", "--minify"], reject=true, extra_env={
+      "DENGUI_ESBUILD": dir + "/absent-tool",
+    }),
+  )
+  if @fs.read_text(html) != preview ||
+    @fs.exists(dir + "/dist/web/.dengui-staging") {
+    fail("missing optimizer replaced the previous Web application")
+  }
+  let client = dir + "/client/client.mbt"
+  let src = @fs.read_text(client)
+  @fs.write_text(client, src + "\ninvalid code\n")
+  ignore(execute(dir, cli, ["build", "web"], reject=true))
+  if @fs.read_text(html) != preview ||
+    @fs.exists(dir + "/dist/web/.dengui-staging") {
+    fail("failed build damaged previous output")
+  }
+  @fs.write_text(client, src)
+  ignore(execute(dir, cli, ["build", "web"]))
+  let manifest = dir + "/dengui.json"
+  let text = @fs.read_text(manifest)
+  guard @json.parse(text) is Object(fields) &&
+    fields.get("linked_web") == Some(Json(true)) else {
+    fail("expected linked web runtime")
+  }
+  test_offline(root, dir, html, linked=true)
+  test_minify(root, cli, dir, html, linked=true)
+  fields.remove("linked_web")
+  @fs.write_text(manifest, Json::object(fields).stringify())
+  ignore(execute(dir, cli, ["build", "web"]))
+  test_offline(root, dir, html, linked=false)
+  test_minify(root, cli, dir, html, linked=false)
+  @fs.write_text(manifest, text)
+  println(
+    "Web build rollback, both module layouts, light and dark offline DOM, resize and focus checks passed",
+  )
+}
+
+///|
+async fn test_minify(
+  root : String,
+  cli : String,
+  dir : String,
+  html : String,
+  linked~ : Bool,
+) -> Unit {
+  guard @env.get_env_var("DENGUI_ESBUILD") is Some(path) && path != "" else {
+    return
+  }
+  let bundle = dir + "/dist/web/bundle.js"
+  let before = @fs.read_binary(bundle).length()
+  let report = @json.parse(execute(dir, cli, ["build", "web", "--minify"]))
+  guard report is { "minified": true, "target": "web", .. } &&
+    @fs.read_binary(bundle).length() < before &&
+    !@fs.exists(dir + "/dist/web/.esbuild") else {
+    fail("minified module not published")
+  }
+  test_offline(root, dir, html, linked~)
+  println("Minified Web preview passed for linked_web=" + linked.to_string())
+}
+
+///|
+async fn test_offline(
+  root : String,
+  dir : String,
+  html : String,
+  linked~ : Bool,
+) -> Unit {
+  for name in ["semantic", "measured"] {
+    let body = @fs.read_text(dir + "/dist/web/" + name + ".js")
+    guard body.contains("deng_web_host") == linked &&
+      (body.length() < 512) == linked else {
+      fail("unexpected " + name + " module layout")
+    }
+  }
+  let page = dir + "/dist/web/test.html"
+  let checks = @fs.read_text(root + "/hosts/web/app.test.html")
+  @fs.write_text(
+    page,
+    @fs.read_text(html).replace(old="</body>", new=checks + "</body>"),
+  )
+  let chrome = @env.get_env_var("CHROME_BIN").unwrap_or("google-chrome")
+  for appearance in ["--force-device-scale-factor=1", "--force-dark-mode"] {
+    let dump = execute(dir, chrome, [
+      "--headless",
+      "--no-first-run",
+      "--disable-background-networking",
+      "--dump-dom",
+      "--user-data-dir=" + dir + "/_build/chrome",
+      appearance,
+      "file://" + page,
+    ])
+    if !dump.contains("data-result=\"pass\"") {
+      fail("offline app failed: " + dump[:dump.length().min(320)].to_owned())
+    }
+  }
+}
+
+///|
+async fn test_source(
+  root : String,
+  cli : String,
+  temp : String,
+  src : String,
+) -> Unit {
+  let dir = temp + "/orders-project"
+  let commands : Json = [
+    { "cmd": "layout" },
+    { "cmd": "rows", "offset": 999999, "limit": 1 },
+    { "cmd": "activate", "id": "reverse", "rev": "current" },
+    {
+      "cmd": "activate_row",
+      "key": "orders",
+      "index": 0,
+      "id": "order-999999",
+      "rev": "current",
+      "generation": 2,
+    },
+    { "cmd": "rows", "limit": 1 },
+  ]
+  let args = [
+    "--width",
+    "874",
+    "--height",
+    "402",
+    "--safe-area",
+    "0,62,21,62",
+    "--commands",
+    commands.stringify(),
+  ]
+  let report = @json.parse(
+    execute(root, cli, ["inspect", "--source", src] + args),
+  )
+  guard report
+    is {
+      "ok": true,
+      "steps": [
+        { "safe_width": 750, "safe_height": 381, .. },
+        { "groups": [{ "columns": 1, .. }], .. },
+        { "items": [{ "id": "order-999999", .. }], "total": 1000000, .. },
+        _,
+        _,
+        {
+          "items": [
+            {
+              "id": "order-999999",
+              "accessory": { "kind": "checkmark", .. },
+              ..
+            },
+          ],
+          ..
+        },
+      ],
+      ..
+    } else {
+    fail("unexpected page inspection " + report.stringify())
+  }
+  ignore(execute(root, cli, ["new", dir, "--source", src]))
+  ignore(execute(dir, "moon", ["check", "--deny-warn", "--target", "native"]))
+  guard @json.parse(execute(dir, cli, ["inspect"] + args)) == report else {
+    fail("promoted project changed the screen")
+  }
+  ignore(
+    execute(
+      dir,
+      cli,
+      ["inspect", "--project", dir, "--source", src],
+      reject=true,
+    ),
+  )
+  println(
+    "Single-file screen and standalone project agreed on layout, paging, reversal and selection",
+  )
+}
+
+///|
+async fn test_verify(root : String, cli : String, temp : String) -> Unit {
+  let base = ["verify", "--source", "ui/driver/fixtures/detail.mbt", "--matrix"]
+  let dir = temp + "/验证 windows"
+  let args = base + ["ui/driver/fixtures/detail.windows.json", "--out", dir]
+  let first = @json.parse(execute(root, cli, args))
+  let report = @fs.read_text(dir + "/report.json")
+  let page = @fs.read_text(dir + "/index.html")
+  guard first is { "ok": true, "count": 7, .. } &&
+    @json.parse(report) is { "ok": true, "cases": Array(items), .. } &&
+    items.length() == 7 &&
+    items.all(r => r is { "ok": true, "issues": [], .. }) &&
+    page.contains("7 of 7 passed") &&
+    page.contains("Show controls") else {
+    fail("missing verification results " + report)
+  }
+  guard items[0] is { "sheet": "detail-3", "split": false, .. } &&
+    items[2] is { "sheet": "detail-1", "split": true, .. } &&
+    items[6] is { "sheet": Null, "split": false, .. } &&
+    items[3] is { "safe_area": [0, 62, 21, 62], "reduce_motion": true, .. } &&
+    items[4] is { "controls": Array(split), .. } &&
+    split.any(row => {
+      row
+      is { "id": "message-1", "x": Number(x, ..), "width": Number(w, ..), .. } &&
+      x == 68 &&
+      w == 360
+    }) &&
+    items[5] is { "font_scale": 1.5, .. } else {
+    fail("expected safe-area, font and reduced-motion conformance")
+  }
+  for
+    name in [
+      "compact", "before-split", "split", "landscape", "safe-split", "large-text",
+      "after-save",
+    ] {
+    guard page.contains(name + ".png") &&
+      @fs.read_binary(dir + "/" + name + ".png").length() > 1024 else {
+      fail("missing gallery image for " + name)
+    }
+  }
+  ignore(execute(root, cli, args, reject=true))
+  guard @fs.read_text(dir + "/report.json") == report else {
+    fail("a repeated run replaced a previous report")
+  }
+  let invalid = temp + "/wrong.json"
+  let bad = temp + "/failed-check"
+  let config : Json = {
+    "cases": [
+      {
+        "name": "mismatch",
+        "target": "web",
+        "expect": { "screen": "<bad>", "visible": ["</p><script>"] },
+      },
+    ],
+  }
+  @fs.write_text(invalid, config.stringify())
+  let errors = @json.parse(
+    execute(root, cli, base + [invalid, "--out", bad], reject=true),
+  )
+  let html = @fs.read_text(bad + "/index.html")
+  guard errors is { "ok": false, "failed": 1, .. } &&
+    @json.parse(@fs.read_text(bad + "/report.json"))
+    is { "cases": [{ "ok": false, "issues": [_, _], .. }], .. } &&
+    @fs.exists(bad + "/mismatch.png") &&
+    html.contains("&lt;bad&gt;") &&
+    !html.contains("<script>") else {
+    fail("failed checks must preserve evidence and escape app text")
+  }
+  let no_image = temp + "/missing-target"
+  let hidden : Json = {
+    "cases": [{ "name": "hidden", "target": "web", "taps": ["missing"] }],
+  }
+  @fs.write_text(invalid, hidden.stringify())
+  ignore(execute(root, cli, base + [invalid, "--out", no_image], reject=true))
+  guard !@fs.exists(no_image) else {
+    fail("renderer failure produced a partial gallery")
+  }
+  let multi : Json = {
+    "cases": [
+      { "name": "hidden", "target": "web", "taps": ["missing"] },
+      { "name": "wrong", "target": "web", "expect": { "screen": "missing" } },
+      { "name": "next", "target": "web", "expect": { "screen": "inbox" } },
+    ],
+  }
+  @fs.write_text(invalid, multi.stringify())
+  let continued = @json.parse(
+    execute(
+      root,
+      cli,
+      base + [invalid, "--out", no_image, "--keep-going"],
+      reject=true,
+    ),
+  )
+  let details = @json.parse(@fs.read_text(no_image + "/report.json"))
+  guard continued
+    is { "ok": false, "count": 3, "failed_cases": ["hidden", "wrong"], .. } &&
+    details
+    is {
+      "cases": [
+        {
+          "ok": false,
+          "path": Null,
+          "failure_kind": "render",
+          "issues": [String(issue)],
+          ..
+        },
+        { "ok": false, "path": "wrong.png", "failure_kind": "expectation", .. },
+        { "ok": true, "path": "next.png", .. },
+      ],
+      ..
+    } &&
+    issue.contains("missing") &&
+    !@fs.exists(no_image + "/hidden.png") &&
+    @fs.exists(no_image + "/next.png") &&
+    @fs.read_text(no_image + "/index.html").contains("1 of 3 passed") else {
+    fail("missing mixed renderer results: " + details.stringify())
+  }
+  let one = temp + "/one-case"
+  let selected = @json.parse(
+    execute(root, cli, base + [invalid, "--only", "next", "--out", one]),
+  )
+  guard selected is { "ok": true, "count": 1, "failed_cases": [], .. } &&
+    @fs.exists(one + "/next.png") &&
+    !@fs.exists(one + "/wrong.png") else {
+    fail("targeted case failed")
+  }
+  println(
+    "Cross-window checks and failed assertions produced the expected reports",
+  )
+}
+
+///|
+async fn test_modal(root : String, cli : String, temp : String) -> Unit {
+  let file = "ui/driver/fixtures/detail"
+  let src = file + ".mbt"
+  let probe = @json.parse(
+    execute(root, cli, [
+      "inspect",
+      "--source",
+      src,
+      "--script",
+      file + ".steps.json",
+    ]),
+  )
+  guard @json.parse(@fs.read_text(root + "/" + file + ".steps.json"))
+    is Array(commands) &&
+    !commands.is_empty() &&
+    probe is { "ok": true, "steps": Array(steps), .. } &&
+    steps.length() == commands.length() else {
+    fail("headless row navigation failed")
+  }
+  let path = temp + "/modal.png"
+  let report = @json.parse(
+    execute(root, cli, [
+      "capture", "web", "--source", src, "--width", "390", "--height", "812", "--taps",
+      "[\"message-3\"]", "--out", path,
+    ]),
+  )
+  guard report
+    is {
+      "ok": true,
+      "screen": "inbox",
+      "activations": 1,
+      "controls": [{ "id": "save", "height": Number(h, ..), .. }],
+      ..
+    } &&
+    h >= 44 &&
+    @fs.read_binary(path).length() > 1024 else {
+    fail("incorrect controls behind modal " + report.stringify())
+  }
+  println("Model-driven row detail, dismissal and foreground controls passed")
+  let network = "ui/driver/fixtures/network/network"
+  guard @json.parse(
+      execute(root, cli, [
+        "inspect",
+        "--source",
+        network + ".mbt",
+        "--script",
+        network + ".steps.json",
+      ]),
+    )
+    is { "ok": true, "active_subscriptions": 0, .. } else {
+    fail("offline network callback sequence failed")
+  }
+}
+
+///|
+async fn test_split(
+  root : String,
+  cli : String,
+  temp : String,
+  target : String,
+) -> Unit {
+  let path = temp + "/" + target + "-split.png"
+  let report = @json.parse(
+    execute(root, cli, [
+      "capture", target, "--source", "ui/driver/fixtures/detail.mbt", "--width",
+      "804", "--height", "710", "--taps", "[\"message-3\",\"message-1\"]", "--out",
+      path,
+    ]),
+  )
+  guard report
+    is {
+      "ok": true,
+      "screen": "inbox",
+      "split": true,
+      "sheet": "detail-1",
+      "activations": 2,
+      "controls": Array(controls),
+      ..
+    } &&
+    controls.length() < 30 &&
+    controls.any(c => {
+      c is { "id": "message-1", "x": Number(x, ..), "width": Number(w, ..), .. } &&
+      x >= 0 &&
+      w > 0 &&
+      x + w <= 392
+    }) &&
+    controls.any(c => {
+      c is { "id": "save", "x": Number(x, ..), "width": Number(w, ..), .. } &&
+      x >= 412 &&
+      w > 0 &&
+      x + w <= 804
+    }) &&
+    @fs.read_binary(path).length() > 1024 else {
+    fail(
+      target + " failed to keep both panes interactive " + report.stringify(),
+    )
+  }
+  println(
+    target + " split detail and list stayed interactive after reselection",
+  )
+  let modal = temp + "/" + target + "-modal.png"
+  let base = [
+    "capture", target, "--source", "ui/driver/fixtures/detail.mbt", "--width", "700",
+    "--height", "710", "--out", modal, "--taps",
+  ]
+  let compact = @json.parse(execute(root, cli, base + ["[\"message-3\"]"]))
+  guard compact
+    is {
+      "ok": true,
+      "screen": "inbox",
+      "sheet": "detail-3",
+      "split": false,
+      "activations": 1,
+      "controls": [
+        { "id": "save", "width": Number(w, ..), "height": Number(h, ..), .. },
+      ],
+      ..
+    } &&
+    w > 200 &&
+    h >= 28 else {
+    fail(
+      target + " failed to capture the foreground sheet " + compact.stringify(),
+    )
+  }
+  let original = @fs.read_binary(modal)
+  ignore(
+    execute(root, cli, base + ["[\"message-3\",\"message-1\"]"], reject=true),
+  )
+  if original.length() < 1024 || @fs.read_binary(modal) != original {
+    fail(target + " replaced a valid sheet after a background tap")
+  }
+}
+
+///|
+async fn test_capture(
+  root : String,
+  cli : String,
+  temp : String,
+  src : String,
+  target : String,
+) -> Unit {
+  let path = temp + "/Test 图 " + target + ".png"
+  let base = ["capture", target, "--source", src, "--out", path]
+  let report = @json.parse(
+    execute(
+      root,
+      cli,
+      base +
+      [
+        "--dark", "--width", "940", "--height", "740", "--taps", "[\"reverse\",\"order-999999\"]",
+      ],
+    ),
+  )
+  guard report
+    is {
+      "ok": true,
+      "width": 940,
+      "height": 740,
+      "dark": true,
+      "activations": 2,
+      "screen": "orders",
+      "controls": Array(controls),
+      ..
+    } &&
+    controls.length() >= 3 &&
+    controls.length() < 40 &&
+    controls[0]
+    is { "id": "size", "x": Number(x, ..), "width": Number(w, ..), .. } &&
+    controls[1] is { "id": "reverse", "x": Number(next, ..), .. } &&
+    next > x + w &&
+    controls[2] is { "id": "order-999999", "height": Number(hit, ..), .. } &&
+    hit >= 44 else {
+    fail(target + " invalid visible controls " + report.stringify())
+  }
+  if target == "macos" {
+    guard report is { "page_reads": Number(reads, ..), .. } &&
+      reads > 0 &&
+      reads <= 12 else {
+      fail("unexpected number of native page reads " + report.stringify())
+    }
+  }
+  let png = @fs.read_binary(path)
+  guard png.length() > 1024 else { fail("missing capture") }
+  if target == "web" {
+    ignore(execute(root, cli, base + ["--taps", "[\"missing\"]"], reject=true))
+    guard @fs.read_binary(path) == png else {
+      fail("invalid tap replaced a good capture")
+    }
+    let phone = @json.parse(
+      execute(root, cli, base + ["--width", "320", "--height", "800"]),
+    )
+    guard phone
+      is {
+        "width": 320,
+        "controls": [
+          { "id": "size", "y": Number(y, ..), "height": Number(h, ..), .. },
+          { "id": "reverse", "y": Number(next_y, ..), .. },
+          { "id": "order-0", .. },
+          ..,
+        ],
+        ..
+      } &&
+      next_y > y + h else {
+      fail("phone capture mismatch " + phone.stringify())
+    }
+  }
+  println(
+    target +
+    " capture, adaptive grid, visible controls and row hit targets passed",
+  )
+}
+
+///|
+async fn main {
+  let root = @fs.realpath(".")
+  let cli = build_cli(root)
+  let temp = @fs.tmpdir(prefix="dengui-project")
+  defer @fs.remove(temp, recursive=true, allow_missing=true)
+  let dir = @fs.realpath(temp) + "/Moon 项目"
+  let create = [
+    "new", dir, "--ui", "--name", "书 & <Day>", "--id", "org.example.daily",
+  ]
+  ignore(execute(root, cli, create))
+  ignore(execute(root, cli, create, reject=true))
+  let link = @fs.read_text(dir + "/moon.work")
+  @fs.remove(dir + "/moon.work")
+  ignore(execute(dir, cli, ["link"]))
+  ignore(execute(root, cli, ["link", "--project", dir]))
+  if @fs.read_text(dir + "/moon.work") != link {
+    fail("incorrect project link")
+  }
+  ignore(
+    execute(dir, "moon", ["test", "client", "--target", "native", "--deny-warn"]),
+  )
+  test_inspect(cli, dir)
+  test_interactive(cli, dir)
+  let timing = "ui/driver/fixtures/timing/timing"
+  let timed = @json.parse(
+    execute(root, cli, [
+      "inspect",
+      "--source",
+      timing + ".mbt",
+      "--script",
+      timing + ".steps.json",
+    ]),
+  )
+  guard timed
+    is { "ok": true, "pending_effects": 0, "active_subscriptions": 0, .. } else {
+    fail("virtual countdown left work behind: " + timed.stringify())
+  }
+  println(
+    "Virtual deadlines and recurring ticks passed without waiting for wall time",
+  )
+  let storage = "ui/driver/fixtures/storage/storage"
+  let restored = @json.parse(
+    execute(root, cli, [
+      "inspect",
+      "--source",
+      storage + ".mbt",
+      "--script",
+      storage + ".steps.json",
+    ]),
+  )
+  guard restored
+    is { "ok": true, "pending_effects": 0, "steps": Array(events), .. } &&
+    events.length() == 18 else {
+    fail("cold restart failed: " + restored.stringify())
+  }
+  println("Headless draft restore and interrupted save passed")
+  let nav = "ui/driver/fixtures/navigation/navigation"
+  let routes = @json.parse(
+    execute(root, cli, [
+      "inspect",
+      "--source",
+      nav + ".mbt",
+      "--script",
+      nav + ".steps.json",
+    ]),
+  )
+  guard routes is { "ok": true, "steps": Array(actions), .. } &&
+    actions.length() == 16 else {
+    fail("navigation, resize or edit failed: " + routes.stringify())
+  }
+  let chart = "ui/driver/fixtures/graphics/graphics"
+  let report = @json.parse(
+    execute(root, cli, [
+      "inspect",
+      "--source",
+      chart + ".mbt",
+      "--script",
+      chart + ".steps.json",
+    ]),
+  )
+  guard report is { "ok": true, "steps": Array(steps), .. } &&
+    steps.length() == 10 &&
+    !report.stringify().contains("\"shapes\"") else {
+    fail(
+      "chart values, layout or compact inspection failed: " + report.stringify(),
+    )
+  }
+  let source = root + "/demos/gui_bench/catalog/catalog.mbt"
+  test_source(root, cli, temp, source)
+  let targets = @env.args()
+  if targets.length() == 1 {
+    targets.push("web")
+  }
+  for i in 1..<targets.length() {
+    let target = targets[i]
+    if target == "web" || target == "macos" {
+      test_capture(root, cli, temp, source, target)
+      test_split(root, cli, temp, target)
+    }
+    if target == "web" {
+      let site = temp + "/orders-project/dist/web"
+      ignore(
+        execute(root, cli, [
+          "build",
+          "web",
+          "--project",
+          temp + "/orders-project",
+        ]),
+      )
+      let bench = "benchmarks/web-orders/compare.mbtx"
+      guard @json.parse(execute(root, "moon", ["run", bench, "bridge", site]))
+        is { "ok": true, "count": 1000000, "cases": [_, _, _], .. } else {
+        fail("missing Web transfer results")
+      }
+      if @env.get_env_var("DENGUI_ESBUILD") is Some(tool) && tool != "" {
+        let minified = temp + "/orders-source-minified"
+        ignore(
+          execute(root, cli, [
+            "build", "web", "--minify", "--source", source, "--out", minified,
+          ]),
+        )
+        guard @json.parse(
+            execute(root, "moon", ["run", bench, "bridge", minified]),
+          )
+          is { "ok": true, "count": 1000000, "cases": [_, _, _], .. } else {
+          fail("minified Web build lost its linked row bridge")
+        }
+      }
+      test_web(root, cli, dir)
+      test_locales(root, cli, temp)
+      test_navigation(root, cli, temp, nav)
+      test_preview(root, cli, temp, storage + ".mbt", "storage")
+      println(
+        "Web reload, composition, write coalescing, quota retry and recovery passed",
+      )
+      test_modal(root, cli, temp)
+      test_verify(root, cli, temp)
+      continue
+    }
+    let report = @json.parse(execute(dir, cli, ["build", target]))
+    guard report is { "artifact": String(path), "id": "org.example.daily", .. } &&
+      @fs.exists(path) else {
+      fail("missing artifact: " + report.stringify())
+    }
+    match target {
+      "android" => {
+        ignore(
+          execute(dir, "unzip", ["-t", path, "lib/arm64-v8a/libdeng_core.so"]),
+        )
+        ignore(
+          execute(
+            dir,
+            cli,
+            ["build", "android", "--release", "--benchmark"],
+            reject=true,
+          ),
+        )
+        for mode in ["benchmark", "release"] {
+          let abis = if mode == "release" {
+            ["arm64-v8a", "x86_64"]
+          } else {
+            ["arm64-v8a"]
+          }
+          let build = ["build", "android", "--" + mode, "--abi", abis.join(",")]
+          let result = @json.parse(execute(dir, cli, build))
+          let expected = if mode == "benchmark" {
+            "org.example.daily.benchmark"
+          } else {
+            "org.example.daily"
+          }
+          guard result
+            is {
+              "artifact": String(apk),
+              "mapping": String(mapping),
+              "native_symbols": String(symbols),
+              "variant": String(variant),
+              "id": String(id),
+              ..
+            } &&
+            variant == "android-" + mode &&
+            expected == id &&
+            mapping == apk + ".mapping.txt" &&
+            symbols == apk + ".symbols.zip" &&
+            @fs.read_text(mapping).contains("# compiler: R8") &&
+            @fs.exists(path) &&
+            apk != path else {
+            fail("missing optimized Android output: " + result.stringify())
+          }
+          let libs = abis.map(abi => abi + "/libdeng_core.so")
+          guard execute(dir, "unzip", ["-Z1", symbols]) == libs.join("\n") else {
+            fail("wrong native symbol architectures")
+          }
+          ignore(execute(dir, "unzip", ["-t", symbols] + libs))
+          for lib in libs {
+            ignore(execute(dir, "unzip", ["-t", apk, "lib/" + lib]))
+          }
+          ignore(execute(dir, "unzip", ["-t", apk, "classes.dex"]))
+          if mode == "benchmark" {
+            // An older build owned the APK and its R8 map only. It must
+            // never overwrite an unrelated archive during migration.
+            let marker = dir + "/dist/android/.dengui-android-benchmark.json"
+            let previous = @fs.read_text(marker).replace(
+              old=",\"org.example.daily-benchmark.apk.symbols.zip\"",
+              new="",
+            )
+            @fs.write_text(marker, previous)
+            @fs.write_text(symbols, "user archive")
+            let before = @fs.read_binary(apk)
+            ignore(execute(dir, cli, build, reject=true))
+            guard @fs.read_text(symbols) == "user archive" &&
+              @fs.read_binary(apk) == before &&
+              @fs.read_text(marker) == previous else {
+              fail("upgrade replaced unmanaged output")
+            }
+            @fs.remove(symbols)
+            ignore(execute(dir, cli, build))
+            ignore(execute(dir, "unzip", ["-t", symbols] + libs))
+          }
+        }
+      }
+      "macos" =>
+        ignore(execute(dir, "codesign", ["--verify", "--strict", path]))
+      "ios" => ignore(execute(dir, "plutil", ["-lint", path + "/Info.plist"]))
+      _ => fail("unsupported target " + target)
+    }
+    println(target + " generated project build passed")
+  }
+}

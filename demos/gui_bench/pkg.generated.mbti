@@ -1,0 +1,23 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "dengui/demos/gui_bench"
+
+import {
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn cents(Int32) -> Int32
+
+// Errors
+
+// Types and methods
+pub struct Orders {
+  // private fields
+}
+pub fn Orders::new(Int32) -> Self
+pub fn Orders::toggle_sort(Self) -> Unit
+pub fn Orders::window(Self, Double, Int32) -> @json.Json
+
+// Type aliases
+
+// Traits

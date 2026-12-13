@@ -93,6 +93,11 @@ fn collect_keys_section(
         }
         collect_keys_action(action, out, seen)
       }
+      TextField(title~, placeholder~, ..)
+      | TextArea(title~, placeholder~, ..) => {
+        push_key_from_text(title, out, seen)
+        collect_keys_opt_text(placeholder, out, seen)
+      }
       Toggle(title~, subtitle~, action~, ..) => {
         push_key_from_text(title, out, seen)
         collect_keys_opt_text(subtitle, out, seen)
@@ -111,6 +116,14 @@ fn collect_keys_section(
         if b.retry_action is Some(a) {
           collect_keys_action(a, out, seen)
         }
+      }
+      Graphic(g) => {
+        push_key_from_text(g.title, out, seen)
+        push_key_from_text(g.summary, out, seen)
+      }
+      Progress(p) => {
+        push_key_from_text(p.title, out, seen)
+        push_key_from_text(p.label, out, seen)
       }
       MetricStrip(items~, ..) =>
         for m in items {
@@ -226,20 +239,43 @@ pub fn find_action(screen : UiScreen, event_type : String) -> UiAction? {
 }
 
 ///|
+/// Defer path formatting until a validation failure needs it.
+#inline
 fn audit_action_valid(
   action : UiAction,
   sheet_ids : Map[String, Bool],
+  ctx : () -> String,
+  errors : Array[String],
+) -> Unit {
+  if (action.event_json is None || action.event_json is Some(Null)) &&
+    action.open_sheet is None &&
+    !action.dismiss_sheet {
+    errors.push(
+      ctx() + ": action must dispatch an event or open/dismiss a sheet",
+    )
+  }
+  if action.open_sheet is Some(sid) && !sheet_ids.contains(sid) {
+    errors.push(ctx() + ": open_sheet references unknown sheet '" + sid + "'")
+  }
+  if action.confirm is Some(c) &&
+    (text_is_empty(c.title) || text_is_empty(c.confirm_label)) {
+    errors.push(ctx() + ": confirmation needs a title and an explicit label")
+  }
+}
+
+///|
+fn audit_id(
+  id : String,
+  seen : Map[String, Bool],
   ctx : String,
   errors : Array[String],
 ) -> Unit {
-  if action.event_json is None &&
-    action.open_sheet is None &&
-    !action.dismiss_sheet {
-    errors.push(ctx + ": action must dispatch an event or open/dismiss a sheet")
+  if id.trim() == "" {
+    errors.push(ctx + ": empty identifier")
+  } else if seen.contains(id) {
+    errors.push(ctx + ": duplicate identifier '" + id + "'")
   }
-  if action.open_sheet is Some(sid) && !sheet_ids.contains(sid) {
-    errors.push(ctx + ": open_sheet references unknown sheet '" + sid + "'")
-  }
+  seen[id] = true
 }
 
 ///|
@@ -249,9 +285,11 @@ fn audit_button(
   ctx : String,
   errors : Array[String],
 ) -> Unit {
-  let bctx = ctx + ".button(" + btn.id + ")"
+  fn bctx() {
+    ctx + ".button(" + btn.id + ")"
+  }
   if btn.role is Destructive && btn.action.confirm is None {
-    errors.push(bctx + ": destructive button missing confirm dialog")
+    errors.push(bctx() + ": destructive button missing confirm dialog")
   }
   audit_action_valid(btn.action, sheet_ids, bctx, errors)
 }
@@ -262,13 +300,45 @@ fn audit_sections(
   sheet_ids : Map[String, Bool],
   scope : String,
   errors : Array[String],
+  ids : Map[String, Bool],
 ) -> Unit {
+  let section_ids : Map[String, Bool] = Map([])
   for sec in sections {
     let sctx = scope + ".section(" + sec.id + ")"
+    audit_id(sec.id, section_ids, scope + ".sections", errors)
     if sec.items.is_empty() {
       errors.push(sctx + ": empty section is disallowed")
     }
     for item in sec.items {
+      match item {
+        Row(id~, ..)
+        | ActionRow(id~, ..)
+        | Toggle(id~, ..)
+        | TextField(id~, ..)
+        | TextArea(id~, ..)
+        | Picker(id~, ..)
+        | MetricStrip(id~, ..) => audit_id(id, ids, sctx, errors)
+        EmptyState(id~, action~, ..) => {
+          audit_id(id, ids, sctx, errors)
+          if action is Some(button) {
+            audit_id(button.id, ids, sctx, errors)
+          }
+        }
+        Hero(h) => {
+          audit_id(h.id, ids, sctx, errors)
+          if h.primary_action is Some(button) {
+            audit_id(button.id, ids, sctx, errors)
+          }
+          if h.secondary_action is Some(button) {
+            audit_id(button.id, ids, sctx, errors)
+          }
+        }
+        Progress(p) => audit_id(p.id, ids, sctx, errors)
+        Graphic(g) => audit_id(g.id, ids, sctx, errors)
+        Banner(b) => audit_id(b.id, ids, sctx, errors)
+        Button(b) => audit_id(b.id, ids, sctx, errors)
+        Divider => ()
+      }
       match item {
         Hero(h) => {
           let hctx = sctx + ".hero(" + h.id + ")"
@@ -280,19 +350,48 @@ fn audit_sections(
           }
         }
         ActionRow(id~, tone~, action~, ..) => {
-          let rctx = sctx + ".action_row(" + id + ")"
+          fn rctx() {
+            sctx + ".action_row(" + id + ")"
+          }
           if tone is Destructive && action.confirm is None {
             errors.push(
-              rctx + ": destructive action_row missing confirm dialog",
+              rctx() + ": destructive action_row missing confirm dialog",
             )
           }
           audit_action_valid(action, sheet_ids, rctx, errors)
+        }
+        TextArea(id~, title~, value~, min_lines~, max_lines~, ..) => {
+          let ctx = sctx + ".text_area(" + id + ")"
+          if text_is_empty(title) {
+            errors.push(ctx + ": missing accessible label")
+          }
+          if min_lines < 1 ||
+            max_lines < 2 ||
+            min_lines > max_lines ||
+            max_lines > 64 {
+            errors.push(ctx + ": invalid line bounds")
+          }
+          if value.contains("\r") {
+            errors.push(ctx + ": use LF line breaks")
+          }
+        }
+        TextField(id~, title~, value~, ..) => {
+          if text_is_empty(title) {
+            errors.push(
+              sctx + ".text_field(" + id + "): missing accessible label",
+            )
+          }
+          if !single_line(value) {
+            errors.push(
+              sctx + ".text_field(" + id + "): expected a single line",
+            )
+          }
         }
         Toggle(id~, action~, ..) =>
           audit_action_valid(
             action,
             sheet_ids,
-            sctx + ".toggle(" + id + ")",
+            () => sctx + ".toggle(" + id + ")",
             errors,
           )
         Picker(id~, selected~, options~, ..) => {
@@ -301,14 +400,16 @@ fn audit_sections(
             errors.push(pctx + ": picker must have at least 2 options")
           }
           let mut found = false
+          let values : Map[String, Bool] = Map([])
           for opt in options {
+            audit_id(opt.value, values, pctx, errors)
             if opt.value == selected {
               found = true
             }
             audit_action_valid(
               opt.action,
               sheet_ids,
-              pctx + ".option(" + opt.value + ")",
+              () => pctx + ".option(" + opt.value + ")",
               errors,
             )
           }
@@ -323,7 +424,7 @@ fn audit_sections(
             audit_action_valid(
               a,
               sheet_ids,
-              sctx + ".banner(" + b.id + ")",
+              () => sctx + ".banner(" + b.id + ")",
               errors,
             )
           }
@@ -340,25 +441,43 @@ fn audit_sections(
 /// Verify structural and UX safety invariants on a `UiScreen`.
 /// Returns an empty array when valid, or human-readable violation strings.
 pub fn audit_safety(screen : UiScreen) -> Array[String] {
+  audit_surfaces(screen, None)
+}
+
+///|
+// Only controls visible at the same time share an address space.
+fn audit_surfaces(screen : UiScreen, split : String?) -> Array[String] {
   let errors : Array[String] = []
+  if screen.id.trim() == "" {
+    errors.push("screen: empty identifier")
+  }
   if text_is_empty(screen.title) {
     errors.push("screen(" + screen.id + "): empty title")
   }
   let sheet_ids : Map[String, Bool] = Map([])
   for sheet in screen.sheets {
-    sheet_ids[sheet.id] = true
+    audit_id(sheet.id, sheet_ids, "screen(" + screen.id + ").sheets", errors)
   }
+  let page_ids = Map([])
   audit_sections(
     screen.sections,
     sheet_ids,
     "screen(" + screen.id + ")",
     errors,
+    page_ids,
   )
   for sheet in screen.sheets {
     if text_is_empty(sheet.title) {
       errors.push("sheet(" + sheet.id + "): empty title")
     }
-    audit_sections(sheet.sections, sheet_ids, "sheet(" + sheet.id + ")", errors)
+    let ids = if split == Some(sheet.id) { page_ids } else { Map([]) }
+    audit_sections(
+      sheet.sections,
+      sheet_ids,
+      "sheet(" + sheet.id + ")",
+      errors,
+      ids,
+    )
   }
   errors
 }

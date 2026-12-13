@@ -1,0 +1,112 @@
+{
+  "motion": {
+    "ms": 180,
+    "curve": "EaseInOut",
+    "fade": true,
+    "rise": 0,
+    "scale": 97
+  },
+  "samples": [
+    {
+      "time": 0,
+      "ids": [
+        "a"
+      ],
+      "changed": false,
+      "animate": false,
+      "reveal": []
+    },
+    {
+      "time": 10,
+      "ids": [
+        "b",
+        "a"
+      ],
+      "changed": true,
+      "animate": true,
+      "reveal": [
+        "b"
+      ]
+    },
+    {
+      "time": 110,
+      "ids": [
+        "c",
+        "b",
+        "a"
+      ],
+      "changed": true,
+      "animate": false,
+      "reveal": []
+    },
+    {
+      "time": 240,
+      "ids": [
+        "c",
+        "b",
+        "a"
+      ],
+      "changed": false,
+      "animate": false,
+      "reveal": []
+    },
+    {
+      "time": 290,
+      "ids": [
+        "d",
+        "c",
+        "b"
+      ],
+      "changed": true,
+      "animate": true,
+      "reveal": [
+        "d"
+      ]
+    },
+    {
+      "time": 310,
+      "ids": [
+        "c",
+        "d",
+        "b"
+      ],
+      "changed": true,
+      "animate": false,
+      "reveal": []
+    },
+    {
+      "time": 430,
+      "ids": [
+        "c",
+        "d"
+      ],
+      "changed": true,
+      "animate": false,
+      "reveal": []
+    },
+    {
+      "time": 609,
+      "ids": [
+        "e",
+        "c",
+        "d"
+      ],
+      "changed": true,
+      "animate": false,
+      "reveal": []
+    },
+    {
+      "time": 789,
+      "ids": [
+        "f",
+        "e",
+        "c"
+      ],
+      "changed": true,
+      "animate": true,
+      "reveal": [
+        "f"
+      ]
+    }
+  ]
+}

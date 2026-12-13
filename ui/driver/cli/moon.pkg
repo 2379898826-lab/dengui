@@ -1,0 +1,15 @@
+import {
+  "dengui/core",
+  "dengui/ui/driver",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+}
+
+import {
+  "dengui/ui",
+} for "wbtest"
+
+supported_targets = "native"

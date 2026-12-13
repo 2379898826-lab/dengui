@@ -1,0 +1,48 @@
+///|
+// Compiled with the generated kitchen-sink catalog. The active language
+// forms the screen identifier so a capture checks the app's locale too.
+pub fn runtime() -> @core.Core[Int32, Int32] {
+  @ui.app(
+    init=() => @core.pure(3),
+    update=(count, _) => @core.pure(count),
+    view=(unread, env) => {
+      let lang = KitchenSinkLocale::resolve(env.locale)
+      let message = lang.text_auth_welcome_user(name="Kai", unread~)
+      let greeting = @ui.ui_action_row(
+        "message", Literal(message), @ui.ui_event(0), icon=Mail,
+      )
+      let login = @ui.ui_button(
+        "login", Literal(lang.text_auth_sign_in()), @ui.ui_open_sheet("account"), role=Primary,
+      )
+      let retry = @ui.ui_event(3, dismiss_sheet=true, confirm={
+        title: Literal(lang.text_auth_sign_in()),
+        body: None,
+        confirm_label: Literal(lang.text_app_retry()),
+        cancel_label: None,
+        destructive: false,
+      })
+      let sheet : @ui.UiSheet = {
+        id: "account",
+        title: Literal(lang.text_auth_sign_in()),
+        sections: [@ui.ui_section("status", [Banner({
+          id: "retry",
+          text: Literal(lang.text_auth_offline()),
+          tone: Secondary,
+          icon: Some(Refresh),
+          retry_action: Some(retry),
+          retry_label: None,
+        })])],
+      }
+      @ui.ui_page(lang.to_tag(), Literal(lang.text_app_title()), [
+        @ui.grid([
+          @ui.ui_section("greeting", [greeting]),
+          @ui.ui_section("entry", [Button(login)]),
+        ]),
+      ], sheets=[sheet], labels={
+        done: lang.text_app_done(),
+        cancel: lang.text_app_cancel(),
+        retry: lang.text_app_retry(),
+      })
+    },
+  )
+}

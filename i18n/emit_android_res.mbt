@@ -40,55 +40,24 @@ fn format_android_xml_value(
     }
     param_specs[p.name] = "%" + (idx + 1).to_string() + "$" + conv
   }
-  let chars : Array[Char] = []
-  for ch in template {
-    chars.push(ch)
-  }
   let buf = StringBuilder()
-  let mut i = 0
-  let len = chars.length()
   let mut is_first = true
-  while i < len {
-    let ch = chars[i]
-    if ch == '{' {
-      if i + 1 < len && chars[i + 1] == '{' {
-        buf.write_char('{')
-        is_first = false
-        i = i + 2
-        continue
-      }
-      let mut j = i + 1
-      let name_buf = StringBuilder()
-      let mut closed = false
-      while j < len {
-        if chars[j] == '}' {
-          closed = true
-          break
-        }
-        name_buf.write_char(chars[j])
-        j = j + 1
-      }
-      if closed {
-        let pname = name_buf.to_string()
-        match param_specs.get(pname) {
-          Some(fmt) => {
-            buf.write_string(fmt)
-            is_first = false
-            i = j + 1
-            continue
-          }
-          None => ()
-        }
-      }
-    } else if ch == '}' && i + 1 < len && chars[i + 1] == '}' {
-      buf.write_char('}')
-      is_first = false
-      i = i + 2
-      continue
-    }
+  fn literal(ch : Char) -> Unit {
     write_android_plain_char(ch, is_first, has_params, buf)
     is_first = false
-    i = i + 1
+  }
+  // The CLI audits templates before emission. Direct library calls with
+  // malformed input still produce escaped text rather than a partial value.
+  if walk_template(template, literal, name => {
+      buf.write_string(param_specs.get(name).unwrap_or("{" + name + "}"))
+      is_first = false
+    })
+    is Err(_) {
+    buf.reset()
+    is_first = true
+    for ch in template {
+      literal(ch)
+    }
   }
   buf.to_string()
 }

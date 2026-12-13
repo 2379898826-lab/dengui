@@ -1,0 +1,931 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+}
+----
+
+///|
+// Nearest rank. The sort operates only on temporary arrays, never the trace.
+fn stats(values : Array[Double]) -> Json raise {
+  let n = values.length()
+  guard n > 0 && values.all(v => v.is_finite() && v >= 0.0) else {
+    fail("empty or invalid timing sample")
+  }
+  values.sort()
+  Json::object({
+    "n": Json(n),
+    "p50": Json(values[(n - 1) / 2]),
+    "p95": Json(values[n - n / 20 - 1]),
+    "max": Json(values[n - 1]),
+  })
+}
+
+///|
+fn intervals(times : Array[Double]) -> Json raise {
+  guard times.length() > 1 else { fail("not enough display samples") }
+  stats(Array::makei(times.length() - 1, i => times[i + 1] - times[i]))
+}
+
+///|
+// A display timestamp and the moment its callback ran are distinct. Bound
+// both by the same monotonic sampling window and retain scheduling jitter.
+fn phase(
+  raw : Json,
+  ticks : Array[Double],
+  out : Map[String, Json],
+  idle~ : Bool,
+) -> Unit raise {
+  guard raw
+    is {
+      "callbacks": times,
+      "wallMs": Number(wall, ..),
+      "cpuMs": Number(cpu, ..),
+      ..
+    } &&
+    wall.is_finite() &&
+    wall >= 4399.0 &&
+    cpu.is_finite() &&
+    cpu > 0.0 else {
+    fail("invalid sampling window")
+  }
+  let callbacks : Array[Double] = @json.from_json(times)
+  // Both phases must cover the scheduled dispatch range (100 to 4000 ms).
+  guard ticks.length() == callbacks.length() &&
+    ticks.length() >= 2 &&
+    ticks[0] >= 0.0 &&
+    callbacks[0] <= 100.0 &&
+    ticks[ticks.length() - 1] >= 4000.0 &&
+    callbacks[callbacks.length() - 1] <= wall else {
+    fail("unpaired display samples")
+  }
+  for i, stamp in ticks {
+    guard callbacks[i] >= stamp else {
+      fail("callback precedes display timestamp")
+    }
+  }
+  out[if idle { "idleCallback" } else { "callback" }] = intervals(callbacks)
+  // CPU seconds per wall second, expressed as a fraction of one core.
+  out[if idle { "idleCores" } else { "liveCores" }] = Json(cpu / wall)
+}
+
+///|
+test "display callbacks are separate from timestamps and CPU is normalized" {
+  let out = Map([])
+  let raw : Json = {
+    "callbacks": [5, 28, 40, 4020],
+    "cpuMs": 1100,
+    "wallMs": 4400,
+  }
+  phase(raw, [0.0, 16.0, 32.0, 4000.0], out, idle=false)
+  assert_true(out["callback"] is { "n": 3, "p50": 23, "p95": 3980, .. })
+  assert_eq(out["liveCores"], Json(0.25))
+  assert_false(out.contains("idleCores"))
+}
+
+///|
+test "reject partial or inconsistent callback measurements" {
+  let bad : Array[Json] = [
+    { "callbacks": [1], "cpuMs": 10, "wallMs": 4400 },
+    { "callbacks": [0, 2500], "cpuMs": 10, "wallMs": 4400 },
+    { "callbacks": [1, 4401], "cpuMs": 10, "wallMs": 4400 },
+    { "callbacks": [1, 4010], "cpuMs": -1, "wallMs": 4400 },
+    { "callbacks": [1, 4010], "cpuMs": 10, "wallMs": 4100 },
+    { "callbacks": [1, 4010], "wallMs": 4400 },
+    { "callbacks": [200, 4010], "cpuMs": 10, "wallMs": 4400 },
+  ]
+  for invalid in bad {
+    let rejected = try {
+      phase(invalid, [0.0, 4000.0], Map([]), idle=true)
+      false
+    } catch {
+      _ => true
+    }
+    assert_true(rejected)
+  }
+}
+
+///|
+fn summarize(raw : Json, platform : String) -> Json raise {
+  guard raw
+    is {
+      "platform": String(p),
+      "events": e,
+      "ticks": t,
+      "views": v,
+      "reduceMotion": False,
+      ..
+    } &&
+    p == platform else {
+    fail("wrong platform or motion disabled")
+  }
+  let events : Array[(Double, Double, Int32, Int32)] = @json.from_json(e)
+  let ticks : Array[Double] = @json.from_json(t)
+  let views : Array[(Int32, Double)] = @json.from_json(v)
+  guard events.length() == 40 &&
+    ticks.length() > 1 &&
+    views.last() is Some((40, _)) else {
+    fail("incomplete Reader run")
+  }
+  let dispatch = []
+  let lateness = []
+  let mut end = 0.0
+  for i, (start, cost, entries, pages) in events {
+    guard start >= end && entries == i + 1 && pages == entries * 10 else {
+      fail("invalid event " + i.to_string())
+    }
+    dispatch.push(cost)
+    lateness.push((start - entries.to_double() * 100.0).max(0.0))
+    end = start + cost
+  }
+  let observed = []
+  let mut last = 0
+  let mut last_time = 0.0
+  for (entries, time) in views {
+    guard entries > last &&
+      entries <= 40 &&
+      time >= last_time &&
+      time >= events[entries - 1].0 + events[entries - 1].1 else {
+      fail("out-of-order view update")
+    }
+    observed.push(time - events[entries - 1].0)
+    last = entries
+    last_time = time
+  }
+  guard ticks[0] >= 0.0 &&
+    ticks[0] <= events[0].0 &&
+    ticks[ticks.length() - 1] >= end else {
+    fail("display samples do not cover dispatches")
+  }
+  // Two Choreographer callbacks can carry the same vsync time. Keep both
+  // samples. stats rejects backwards timestamps.
+  let out : Map[String, Json] = {
+    "dispatch": stats(dispatch),
+    "view": stats(observed),
+    "tick": intervals(ticks),
+    "late": stats(lateness),
+    "coalesced": Json(40 - views.length()),
+  }
+  if raw is Object(fields) &&
+    ["callbacks", "wallMs", "cpuMs", "idle"].any(key => fields.contains(key)) {
+    guard platform != "android" &&
+      raw is { "idle": idle, "wallMs": Number(wall, ..), .. } &&
+      idle is { "ticks": stamps, .. } &&
+      wall >= end &&
+      wall >= last_time else {
+      fail("missing idle or live phase")
+    }
+    let idle_ticks : Array[Double] = @json.from_json(stamps)
+    out["idleTick"] = intervals(idle_ticks)
+    phase(idle, idle_ticks, out, idle=true)
+    phase(raw, ticks, out, idle=false)
+  }
+  if platform == "android" {
+    guard raw is { "frames": fs, "dropped": lost, .. } else {
+      fail("missing frame metrics")
+    }
+    let dropped : Int32 = @json.from_json(lost)
+    let frames : Array[(Double, Double, Double, Double, Double)] = @json.from_json(
+      fs,
+    )
+    guard dropped >= 0 &&
+      frames.all(f => {
+        f.0 >= 0.0 &&
+        f.0.is_finite() &&
+        f.4.is_finite() &&
+        (f.4 == -1.0 || f.4 > 0.0)
+      }) else {
+      fail("invalid Android window metrics")
+    }
+    for i in 1..<frames.length() {
+      guard frames[i].0 >= frames[i - 1].0 else {
+        fail("out-of-order Android frame")
+      }
+    }
+    let deadlines = frames.filter(f => f.4 > 0.0)
+    out["window"] = stats(frames.map(f => f.1))
+    out["layout"] = stats(frames.map(f => f.2))
+    out["draw"] = stats(frames.map(f => f.3))
+    out["deadlines"] = Json(deadlines.length())
+    out["overBudget"] = Json(deadlines.filter(f => f.1 > f.4).length())
+    out["lostReports"] = Json(dropped)
+  }
+  Json::object(out)
+}
+
+///|
+// Older mobile traces predate the host environment snapshot. Never pool them
+// with new traces or combine different window sizes in one measurement.
+fn viewport(
+  raw : Json,
+  platform : String,
+) -> (Double, Double, Double, Double)? raise {
+  guard raw is { "env": env, .. } else {
+    if platform == "macos" {
+      fail("missing Mac environment")
+    }
+    return None
+  }
+  guard env
+    is {
+      "host": String(host),
+      "os": String(os),
+      "lifecycle": "active",
+      "reduce_motion": False,
+      "viewport_width": Number(width, ..),
+      "viewport_height": Number(height, ..),
+      "scale": Number(scale, ..),
+      "font_scale": Number(font, ..),
+      ..
+    } &&
+    os == platform &&
+    host == (if platform == "android" { "compose" } else { "swiftui" }) &&
+    [width, height, scale, font].all(v => v.is_finite() && v > 0.0) else {
+    fail("invalid Reader environment")
+  }
+  Some((width, height, scale, font))
+}
+
+///|
+fn android_variant(raw : Json) -> (String, String, String, Double)? raise {
+  guard raw is Object(fields) else { fail("missing Android trace") }
+  if !["variant", "debuggable", "device", "launchMs", "env"].any(k => {
+      fields.contains(k)
+    }) {
+    return None
+  }
+  guard raw
+    is {
+      "variant": String(variant),
+      "debuggable": flag,
+      "device": String(device),
+      "os": String(os),
+      "launchMs": Number(ms, ..),
+      "env": Object(_),
+      ..
+    } &&
+    (
+      (variant == "frames" && flag == true) ||
+      (variant == "benchmark" && flag == false)
+    ) &&
+    device != "" &&
+    os != "" &&
+    ms.is_finite() &&
+    ms > 0.0 else {
+    fail("invalid Android build or launch metadata")
+  }
+  Some((variant, device, os, ms))
+}
+
+///|
+fn launch_time(output : String) -> Double raise {
+  guard output.contains("Status: ok") &&
+    (!output.contains("LaunchState:") || output.contains("LaunchState: COLD")) else {
+    fail("expected a fresh Android process. Got " + output)
+  }
+  for line in output.split("\n") {
+    if line.has_prefix("TotalTime:") &&
+      @json.parse(line["TotalTime:".length():].trim().to_owned())
+      is Number(n, ..) &&
+      n > 0 &&
+      n.is_finite() {
+      return n
+    }
+  }
+  fail("missing Android launch time")
+}
+
+///|
+test "Android build identity and launch state are checked" {
+  assert_eq(
+    launch_time("Status: ok\r\nLaunchState: COLD\r\nTotalTime: 516\r\n"),
+    516,
+  )
+  let legacy : Json = { "platform": "android" }
+  assert_true(android_variant(legacy) is None)
+  let valid : Json = {
+    "variant": "benchmark",
+    "debuggable": false,
+    "os": "16",
+    "device": "emulator",
+    "env": {
+      "os": "android",
+      "host": "compose",
+      "lifecycle": "active",
+      "reduce_motion": false,
+      "viewport_width": 400,
+      "viewport_height": 860,
+      "font_scale": 1,
+      "scale": 2,
+    },
+    "launchMs": 516,
+  }
+  assert_eq(viewport(valid, "android"), Some((400, 860, 2, 1)))
+  assert_eq(android_variant(valid), Some(("benchmark", "emulator", "16", 516)))
+  for
+    invalid in [
+      "Status: ok\nLaunchState: WARM\nTotalTime: 1", "Status: ok\nTotalTime: -1",
+      "Status: failure",
+    ] {
+    let rejected = try {
+      ignore(launch_time(invalid))
+      false
+    } catch {
+      _ => true
+    }
+    assert_true(rejected)
+  }
+  guard valid is Object(fields) else { fail("expected metadata") }
+  fields["debuggable"] = true
+  let rejected = try {
+    ignore(android_variant(valid))
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(rejected)
+}
+
+///|
+// Android window stages may overlap. Pool each stage separately and
+// stratify by deadline so stopped animations cannot bias the comparison.
+fn android_phases(reports : Array[Json]) -> Json? raise {
+  let names = ["delay", "input", "animation", "sync", "issue", "swap", "gpu"]
+  let cores = []
+  let samples : Map[String, Map[String, Array[Double]]] = Map([])
+  for report in reports {
+    guard report is { "raw": Object(raw), .. } else {
+      fail("missing raw report")
+    }
+    if !["phases", "overflow", "elapsedMs", "processCpuMs"].any(k => {
+        raw.contains(k)
+      }) {
+      continue
+    }
+    guard Json::object(raw)
+      is {
+        "frames": fs,
+        "phases": Object(columns),
+        "overflow": 0,
+        "elapsedMs": Number(elapsed, ..),
+        "processCpuMs": Number(cpu, ..),
+        "ticks": stamps,
+        "views": observations,
+        ..
+      } &&
+      columns.length() == names.length() &&
+      elapsed.is_finite() &&
+      elapsed >= 4399.0 &&
+      cpu.is_finite() &&
+      cpu > 0.0 else {
+      fail("incomplete Android trace")
+    }
+    let frames : Array[(Double, Double, Double, Double, Double)] = @json.from_json(
+      fs,
+    )
+    let ticks : Array[Double] = @json.from_json(stamps)
+    let views : Array[(Int32, Double)] = @json.from_json(observations)
+    guard ticks.last() is Some(tick) &&
+      tick <= elapsed &&
+      views.last() is Some((_, view)) &&
+      view <= elapsed &&
+      frames.last() is Some(frame) &&
+      frame.0 <= elapsed else {
+      fail("sample outside Android trace")
+    }
+    cores.push(cpu / elapsed)
+    let stages : Map[String, Array[Json]] = Map([])
+    for name in names {
+      guard columns.get(name) is Some(Array(column)) else {
+        fail("missing phase " + name)
+      }
+      guard column.length() == frames.length() else {
+        fail("unaligned phase " + name)
+      }
+      stages[name] = column
+    }
+    for i, (_, total, layout, draw, deadline) in frames {
+      let bucket = if deadline > 0.0 {
+        (deadline * 1000.0).round().to_int().to_string()
+      } else {
+        "unknown"
+      }
+      let series = samples.get_or_init(bucket, () => Map([]))
+      series.get_or_init("total", () => []).push(total)
+      series.get_or_init("layout", () => []).push(layout)
+      series.get_or_init("draw", () => []).push(draw)
+      for name, column in stages {
+        if column[i] is Number(value, ..) {
+          series.get_or_init(name, () => []).push(value)
+        } else if name != "gpu" || deadline > 0.0 || column[i] != Json::null() {
+          fail("missing phase sample " + name)
+        }
+      }
+    }
+  }
+  if cores.is_empty() {
+    return None
+  }
+  guard cores.length() == reports.length() else {
+    fail("mixed Android formats")
+  }
+  let buckets = Map([])
+  for key, series in samples {
+    let result = Map([])
+    for name, values in series {
+      result[name] = stats(values)
+    }
+    buckets[key] = Json::object(result)
+  }
+  Some(
+    Json::object({
+      "processCores": stats(cores),
+      "byDeadlineUs": Json::object(buckets),
+    }),
+  )
+}
+
+///|
+test "Android stages follow their frame and reject incomplete captures" {
+  let columns : Map[String, Json] = {
+    "delay": [1, 2],
+    "input": [0, 0],
+    "animation": [4, 7],
+    "sync": [0, 0],
+    "issue": [1, 1],
+    "swap": [1, 1],
+    "gpu": [null, 5],
+  }
+  let raw : Map[String, Json] = {
+    "phases": Json::object(columns),
+    "overflow": 0,
+    "processCpuMs": 880,
+    "elapsedMs": 4400,
+    "ticks": [1, 4200],
+    "views": [[40, 4010]],
+    "frames": [[0, 17, 1, 3, -1], [20, 18, 2, 4, 16.6666]],
+  }
+  let report = Json::object({ "raw": Json::object(raw) })
+  let legacy : Json = { "raw": { "frames": [] } }
+  assert_true(android_phases([legacy]) is None)
+  guard android_phases([report])
+    is Some(
+      {
+        "processCores": { "p50": 0.2, .. },
+        "byDeadlineUs": {
+          "16667": { "animation": { "p50": 7, .. }, "gpu": { "n": 1, .. }, .. },
+          "unknown": Object(unknown),
+          ..
+        },
+        ..
+      },
+    ) else {
+    fail("wrong phase stats")
+  }
+  assert_false(unknown.contains("gpu"))
+  fn rejects(reports : Array[Json]) -> Bool {
+    try {
+      ignore(android_phases(reports))
+      false
+    } catch {
+      _ => true
+    }
+  }
+  assert_true(rejects([report, legacy]))
+  raw["overflow"] = 1
+  assert_true(rejects([report]))
+  raw["overflow"] = 0
+  let invalid : Array[Json] = [[null], [null, null], [null, -1], [null, "5"]]
+  for bad in invalid {
+    columns["gpu"] = bad
+    assert_true(rejects([report]))
+  }
+}
+
+///|
+// A burst can stop drawing between events. Preserve total work and the
+// actual deadline distribution beside percentiles over unequal frame counts.
+fn window_totals(reports : Array[Json]) -> Json raise {
+  let mut count = 0
+  let mut lost = 0
+  let mut layout = 0.0
+  let mut draw = 0.0
+  let mut late = 0
+  let budgets : Map[String, (Int32, Int32)] = Map([])
+  for report in reports {
+    guard report is { "raw": { "frames": samples, "dropped": dropped, .. }, .. } else {
+      fail("missing window samples")
+    }
+    let frames : Array[(Double, Double, Double, Double, Double)] = @json.from_json(
+      samples,
+    )
+    let missing : Int32 = @json.from_json(dropped)
+    lost += missing
+    count += frames.length()
+    for (_, total, measure, paint, deadline) in frames {
+      layout += measure
+      draw += paint
+      if deadline <= 0.0 {
+        continue
+      }
+      let key = (deadline * 1000.0).round().to_int().to_string()
+      let (n, missed) = budgets.get(key).unwrap_or((0, 0))
+      let over = if total > deadline { 1 } else { 0 }
+      late += over
+      budgets[key] = (n + 1, missed + over)
+    }
+  }
+  let distribution = Map([])
+  for key, (n, over) in budgets {
+    distribution[key] = Json::object({ "frames": Json(n), "over": Json(over) })
+  }
+  Json::object({
+    "frames": Json(count),
+    "lost": Json(lost),
+    "layoutMs": Json(layout),
+    "drawMs": Json(draw),
+    "over": Json(late),
+    "byDeadlineUs": Json::object(distribution),
+  })
+}
+
+///|
+test "window totals compare the original deadlines before rounding bucket labels" {
+  let totals = window_totals([
+    {
+      "raw": {
+        "frames": [[0, 16.6668, 3, 2, 16.6666], [16, 16.6668, 2, 1, 16.6669]],
+        "dropped": 0,
+      },
+    },
+    {
+      "raw": {
+        "frames": [[0, 42, 1, 1, -1], [16, 21, 1, 2, 33.3333]],
+        "dropped": 1,
+      },
+    },
+  ])
+  assert_true(
+    totals
+    is {
+      "frames": 4,
+      "lost": 1,
+      "over": 1,
+      "layoutMs": 7,
+      "drawMs": 6,
+      "byDeadlineUs": {
+        "16667": { "frames": 2, "over": 1, .. },
+        "33333": { "frames": 1, "over": 0, .. },
+        ..
+      },
+      ..
+    },
+  )
+}
+
+///|
+// Recompute every percentile from the original measurements. The aggregate
+// weights each launch equally, even if one launch coalesced more updates.
+fn verify(
+  reports : Array[Json],
+  platform : String,
+  pooled~ : Bool = false,
+) -> Json raise {
+  guard reports.length() > 0 &&
+    reports.length() % 3 == 0 &&
+    (pooled || reports.length() == 3) &&
+    (platform == "ios" || platform == "android" || platform == "macos") else {
+    fail("expected three launches on one platform")
+  }
+  let seen : Set[String] = Set([])
+  let values : Map[String, Array[Double]] = Map([])
+  let mut first = None
+  let mut android_build = None
+  let launches = []
+  for i, report in reports {
+    guard report is { "raw": raw, "summary": summary, .. } &&
+      raw is { "run": String(token), .. } &&
+      token != "" &&
+      !seen.contains(token) else {
+      fail("missing or duplicate launch")
+    }
+    seen.insert(token)
+    if platform == "android" {
+      let build = match android_variant(raw) {
+        None => None
+        Some((variant, device, os, ms)) => {
+          launches.push(ms)
+          Some((variant, device, os))
+        }
+      }
+      if i == 0 {
+        android_build = build
+      } else if android_build != build {
+        fail("mixed Android builds or devices")
+      }
+    }
+    let size = viewport(raw, platform)
+    if i == 0 {
+      first = size
+    } else if first != size {
+      fail("inconsistent viewports across launches")
+    }
+    guard summarize(raw, platform) == summary && summary is Object(metrics) else {
+      fail("summary differs from trace " + token)
+    }
+    for name, metric in metrics {
+      if metric is { "p50": Number(a, ..), "p95": Number(b, ..), .. } {
+        values.get_or_init(name + ".p50", () => []).push(a)
+        values.get_or_init(name + ".p95", () => []).push(b)
+      } else if (name == "idleCores" || name == "liveCores") &&
+        metric is Number(v, ..) {
+        values.get_or_init(name, () => []).push(v)
+      }
+    }
+  }
+  let medians : Map[String, Json] = Map([])
+  for name, samples in values {
+    guard samples.length() == reports.length() else {
+      fail("mixed measurement formats")
+    }
+    samples.sort()
+    medians[name] = Json(samples[(samples.length() - 1) / 2])
+  }
+  if platform == "android" {
+    if android_build is Some((variant, device, os)) {
+      medians["variant"] = Json(variant)
+      medians["device"] = Json(device)
+      medians["os"] = Json(os)
+      medians["launchMs"] = stats(launches)
+    }
+    medians["windowTotals"] = window_totals(reports)
+    if android_phases(reports) is Some(phases) {
+      medians["windowPhases"] = phases
+    }
+  }
+  Json::object(medians)
+}
+
+///|
+fn pooled_stats(values : Array[Double]) -> Json raise {
+  guard stats(values) is Object(out) else { fail("invalid sample") }
+  let n = values.length()
+  out["p99"] = Json(values[n - n / 100 - 1])
+  Json::object(out)
+}
+
+///|
+// A distinct statistic from the median of per-launch percentiles. Recheck
+// the source files, platform settings and token uniqueness before pooling.
+fn pool(reports : Array[Json], platform : String) -> Json raise {
+  let aggregate = verify(reports, platform, pooled=true)
+  let dispatches = []
+  let updates = []
+  let windows = []
+  let mut cpu = 0.0
+  let mut wall = 0.0
+  for report in reports {
+    guard report is { "raw": raw, .. } && raw is { "events": e, "views": v, .. } else {
+      fail("missing event trace")
+    }
+    let events : Array[(Double, Double, Int32, Int32)] = @json.from_json(e)
+    let views : Array[(Int32, Double)] = @json.from_json(v)
+    for (_, duration, _, _) in events {
+      dispatches.push(duration)
+    }
+    for (n, time) in views {
+      updates.push(time - events[n - 1].0)
+    }
+    if raw is { "frames": fs, .. } {
+      let frames : Array[(Double, Double, Double, Double, Double)] = @json.from_json(
+        fs,
+      )
+      for (_, duration, _, _, _) in frames {
+        windows.push(duration)
+      }
+    }
+    if raw
+      is {
+        "elapsedMs": Number(ms, ..),
+        "processCpuMs": Number(process, ..),
+        ..
+      } {
+      cpu += process
+      wall += ms
+    }
+  }
+  let out : Map[String, Json] = {
+    "platform": Json(platform),
+    "launches": Json(reports.length()),
+    "dispatch": pooled_stats(dispatches),
+    "view": pooled_stats(updates),
+    "coalesced": Json(dispatches.length() - updates.length()),
+  }
+  if wall > 0.0 {
+    out["processCpuMs"] = Json(cpu)
+    out["elapsedMs"] = Json(wall)
+    out["processCores"] = Json(cpu / wall)
+  }
+  if !windows.is_empty() {
+    out["window"] = pooled_stats(windows)
+    out["windowTotals"] = window_totals(reports)
+  }
+  if aggregate
+    is { "variant": variant, "device": device, "launchMs": launch, .. } {
+    out["variant"] = variant
+    out["device"] = device
+    out["launchMs"] = launch
+  }
+  Json::object(out)
+}
+
+///|
+test "nearest rank tail includes every sample" {
+  let samples = Array::makei(200, i => (200 - i).to_double())
+  assert_true(
+    pooled_stats(samples)
+    is { "n": 200, "p50": 100, "p95": 190, "p99": 198, "max": 200, .. },
+  )
+}
+
+///|
+async fn run(
+  exe : String,
+  args : Array[String],
+  extra_env~ : Map[String, String] = {},
+) -> String {
+  @process.Cmd(exe, args, extra_env~, accepted_exit_code=c => c == 0)
+  .run(stdout=Collect)
+  .stdout_text()
+  .trim()
+  .to_owned()
+}
+
+///|
+async fn ios(token : String) -> String {
+  let device = @env.get_env_var("DENGUI_SIMULATOR_UDID").unwrap_or("booted")
+  let app = "org.moonbit.dengui.reading.frames"
+  ignore(
+    run(
+      "xcrun",
+      ["simctl", "launch", "--terminate-running-process", device, app],
+      extra_env={ "SIMCTL_CHILD_DENGUI_FRAME_RUN": token },
+    ),
+  )
+  let dir = run("xcrun", ["simctl", "get_app_container", device, app, "data"])
+  dir + "/Documents/frames.json"
+}
+
+///|
+async fn android(
+  token : String,
+  release : Bool,
+) -> (String, Array[String], Double?) {
+  guard @env.get_env_var("ANDROID_SERIAL") is Some(serial) &&
+    serial.has_prefix("emulator-") else {
+    fail("set ANDROID_SERIAL to the test emulator")
+  }
+  let adb = @env.get_env_var("ANDROID_HOME")
+    .map(h => h + "/platform-tools/adb")
+    .unwrap_or("adb")
+  let app = "ai.dengui.reading." +
+    (if release { "benchmark" } else { "frames" })
+  let args = ["-s", serial, "wait-for-device"]
+  let ms = launch_time(
+    run(
+      adb,
+      args +
+      [
+        "shell",
+        "am",
+        "start",
+        "-S",
+        "-W",
+        "-n",
+        app + "/ai.dengui.compose.ReadingFrames",
+        "--es",
+        "run",
+        token,
+      ],
+    ),
+  )
+  let read = if release {
+    ["exec-out", "cat", "/sdcard/Android/data/" + app + "/files/frames.json"]
+  } else {
+    ["exec-out", "run-as", app, "cat", "files/frames.json"]
+  }
+  (adb, args + read, Some(ms))
+}
+
+///|
+async fn sample(platform : String, token : String, release : Bool) -> Json {
+  if platform == "macos" {
+    ignore(
+      run("open", [
+        "-n",
+        "-W",
+        "--env",
+        "DENGUI_FRAME_RUN=" + token,
+        "dist/mac-frames/Reading Journal.app",
+      ]),
+    )
+    let report = @json.parse(@fs.read_text("dist/mac-frames/frames.json"))
+    guard report is { "run": String(s), .. } && s == token else {
+      fail("stale macOS trace " + token)
+    }
+    return report
+  }
+  let (exe, args, launch_ms) = if platform == "ios" {
+    ("cat", [ios(token)], None)
+  } else {
+    android(token, release)
+  }
+  @async.sleep(5000)
+  for _ in 0..<40 {
+    let data = @process.Cmd(exe, args).run(stdout=Collect, stderr=Discard)
+    let report = @json.parse(data.stdout_text()) catch { _ => Json::null() }
+    if report is { "run": String(s), .. } && s == token {
+      if launch_ms is Some(ms) && report is Object(fields) {
+        let expected = if release { "benchmark" } else { "frames" }
+        guard fields.get("variant") == Some(Json(expected)) else {
+          fail("unexpected build variant. Rebuild both measurement APKs")
+        }
+        fields["launchMs"] = Json(ms)
+      }
+      return report
+    }
+    @async.sleep(500)
+  }
+  fail("no fresh " + platform + " frame trace for " + token)
+}
+
+///|
+async fn main {
+  let args = @env.args()
+  if args.contains("pool") {
+    let all : Array[Json] = []
+    for path in args.filter(s => s.has_suffix(".json")) {
+      guard @json.parse(@fs.read_text(path)) is Array(reports) &&
+        reports.length() == 3 else {
+        fail("expected a three-launch capture at " + path)
+      }
+      all.append(reports)
+    }
+    guard all.get(0)
+      is Some({ "raw": { "platform": String(platform), .. }, .. }) else {
+      fail("pool requires at least one capture")
+    }
+    println(pool(all, platform).stringify())
+    return
+  }
+  if args.contains("verify") {
+    let files = args.filter(s => s.has_suffix(".json"))
+    guard !files.is_empty() else { fail("verify requires report files") }
+    for path in files {
+      let data = @json.parse(@fs.read_text(path))
+      guard data is Array(reports) &&
+        reports.get(0)
+        is Some({ "raw": { "platform": String(platform), .. }, .. }) else {
+        fail("invalid report " + path)
+      }
+      println(path + " " + verify(reports, platform).stringify())
+    }
+    return
+  }
+  let platform = if args.contains("ios") {
+    "ios"
+  } else if args.contains("android") {
+    "android"
+  } else if args.contains("macos") {
+    "macos"
+  } else {
+    fail("select ios, android or macos")
+  }
+  let release = args.contains("release")
+  guard platform == "android" || !release else {
+    fail("release selects an Android measurement APK")
+  }
+  let label = if release { "android-release" } else { platform }
+  let output = "dist/frames/" + label + ".json"
+  @fs.mkdir("dist/frames", recursive=true, allow_existing=true)
+  let reports : Array[Json] = []
+  for i in 0..<3 {
+    let token = @env.now().to_string() + "-" + i.to_string()
+    let trace = @async.with_timeout(45000, () => {
+      sample(platform, token, release)
+    })
+    let summary = summarize(trace, platform)
+    println(platform + " " + summary.stringify())
+    let report = Json::object({ "raw": trace, "summary": summary })
+    @fs.write_text(
+      "dist/frames/" + label + "-" + token + ".json",
+      report.stringify(),
+    )
+    reports.push(report)
+  }
+  println(platform + " medians " + verify(reports, platform).stringify())
+  @fs.write_text(output, Json(reports).stringify())
+}

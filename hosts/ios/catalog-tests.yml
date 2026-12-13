@@ -1,0 +1,101 @@
+name: CatalogTests
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targetTemplates:
+  AppProbe:
+    type: bundle.ui-testing
+    platform: iOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        ONLY_ACTIVE_ARCH: YES
+targets:
+  NavigationUITests:
+    templates: [AppProbe]
+    sources:
+      - ../../hosts/ios/NavigationUITests.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.dengui.preview.navigationtests
+        TARGETED_DEVICE_FAMILY: "1,2"
+  CatalogUITests:
+    templates: [AppProbe]
+    sources:
+      - ../../hosts/ios/CatalogUITests.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.dengui.preview.catalogtests
+  DetailUITests:
+    templates: [AppProbe]
+    sources:
+      - ../../hosts/ios/DetailUITests.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.dengui.preview.detailtests
+  ProgressUITests:
+    templates: [AppProbe]
+    sources:
+      - ../../hosts/ios/ProgressUITests.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.dengui.preview.progresstests
+  SplitUITests:
+    templates: [AppProbe]
+    sources:
+      - ../../hosts/ios/SplitUITests.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.dengui.preview.splittests
+        TARGETED_DEVICE_FAMILY: "1,2"
+  OrdersLaunchTests:
+    templates: [AppProbe]
+    sources:
+      - ../../benchmarks/ios-orders/OrdersLaunchTests.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.dengui.preview.launchtests
+schemes:
+  Navigation:
+    build:
+      targets:
+        NavigationUITests: [test]
+    test:
+      targets:
+        - NavigationUITests
+  Split:
+    build:
+      targets:
+        SplitUITests: [test]
+    test:
+      targets:
+        - SplitUITests
+  Progress:
+    build:
+      targets:
+        ProgressUITests: [test]
+    test:
+      targets:
+        - ProgressUITests
+  Launch:
+    build:
+      targets:
+        OrdersLaunchTests: [test]
+    test:
+      targets:
+        - OrdersLaunchTests
+  Catalog:
+    build:
+      targets:
+        CatalogUITests: [test]
+    test:
+      targets:
+        - CatalogUITests
+  Detail:
+    build:
+      targets:
+        DetailUITests: [test]
+    test:
+      targets:
+        - DetailUITests

@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acme Analytics · dengui</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#f3f4f6; color:#111827; font:14px/20px system-ui,sans-serif }
+button,input { font:inherit; color:inherit; margin:0; border:0; padding:0; background:none }
+button,input[type=checkbox] { cursor:pointer; accent-color:#4f46e5 }
+button:focus-visible,input:focus-visible { outline:3px solid #93c5fd; outline-offset:-2px }
+[hidden] { display:none!important }
+h1,h2,h3,p { margin:0 }
+h1 { font-size:20px }
+h2 { font-size:16px; font-weight:600 }
+#app { container-type:inline-size; height:100dvh; overflow:hidden }
+.shell { display:grid; grid-template-columns:240px minmax(0,1fr); grid-template-rows:64px minmax(0,1fr); height:100% }
+aside { grid-row:span 2; background:#111827; color:white; display:flex; flex-direction:column }
+.brand,nav button,footer,header,.customer,.compare, .filter label,.order,.head,.buttons,.segments { display:flex; align-items:center }
+.brand { height:64px; padding-left:20px; gap:12px; flex:none }
+.brand i { width:28px; height:28px; border-radius:8px; background:#6366f1 }
+nav { flex:1; overflow:auto; padding:16px 12px 0 }
+nav button { color:#d1d5db; padding:0 12px 0 16px; gap:12px; height:40px; width:100%; margin-bottom:4px; border-radius:8px }
+nav i { background:#4b5563; width:16px; height:16px; border-radius:4px; flex:none }
+nav button:hover { background:#374151 }
+nav [aria-current=page] { background:#1f2937; color:white }
+nav [aria-current=page] i { background:#818cf8 }
+nav b { margin-left:auto; font-size:12px; padding:0 7px; border-radius:10px; background:#ef4444; color:white }
+footer { height:80px; flex:none; border-top:1px solid #1f2937; padding:20px; gap:12px }
+footer small { display:block; color:#9ca3af }
+.avatar { color:white; background:#f59e0b; width:36px; height:36px; border-radius:50%; display:grid; place-items:center; font-weight:600; font-size:13px; flex:none }
+footer .avatar { width:32px; height:32px }
+header { background:white; box-shadow:inset 0 -1px #e5e7eb; padding:0 24px; position:relative; z-index:1 }
+#search { margin-left:auto; width:280px; min-width:0; background:#f9fafb; padding:0 12px; border-radius:8px; height:36px; border:1px solid #d1d5db }
+#jump { margin-left:auto; display:flex; gap:8px; align-items:center; white-space:nowrap }
+#position { width:96px; height:36px; border-radius:8px; border:1px solid #d1d5db; padding-left:8px }
+#jump button { width:48px }
+#size { color:#4b5563 }
+.message:focus { outline:2px solid #4f46e5; outline-offset:-2px }
+@media (prefers-reduced-motion:no-preference) {
+  .message:focus { animation:highlight .45s ease-out }
+  @keyframes highlight { from { background:#c7d2fe } }
+}
+@container (max-width:460px) {
+  #jump:not([hidden]) ~ #export, #jump:not([hidden]) ~ #spinner { display:none }
+  #jump { margin-left:0; margin-right:auto }
+}
+.switch { width:40px; height:22px; border-radius:11px; background:#d1d5db; padding:2px; flex:none }
+.switch::before { content:""; display:block; background:white; width:18px; height:18px; border-radius:50%; box-shadow:0 1px 3px #11182740 }
+.switch[aria-checked=true] { background:#4f46e5 }
+.switch[aria-checked=true]::before { margin-left:auto }
+#live { margin-left:20px }
+#spinner { width:24px; height:24px; background:#4f46e5; border-radius:6px; margin:0 36px 0 24px; visibility:hidden; flex:none }
+#live[aria-checked=true] + #spinner { visibility:visible; animation:spin 1s linear infinite }
+@keyframes spin { to { transform:rotate(360deg) } }
+@media (prefers-reduced-motion:reduce) { #live[aria-checked=true] + #spinner { animation:none } }
+.primary,#reset { height:36px; width:100px; border-radius:8px; font-weight:600; flex:none }
+.primary { color:white; background:#4f46e5; box-shadow:0 1px 3px #11182740 }
+.primary:hover { background:#4338ca }
+#export { width:96px; margin-right:24px }
+#menu,article,.table { border-radius:12px; box-shadow:0 4px 12px #1118271a; background:white }
+#menu { position:absolute; top:54px; right:20px; width:160px; border:1px solid #e5e7eb; border-radius:8px; padding:4px }
+#menu button { height:36px; text-align:left; padding-left:12px; width:100%; border-radius:6px }
+#menu button:hover { background:#f3f4f6 }
+main { padding:24px; overflow:auto; overflow-anchor:none; scrollbar-width:thin }
+.metrics,.middle { display:grid; gap:16px; margin-bottom:16px }
+.metrics { grid-template-columns:repeat(4,minmax(0,1fr)) }
+.metric { position:relative; height:112px; padding:18px 20px; color:#6b7280; font-size:13px; overflow:hidden }
+.metric strong { position:absolute; left:20px; top:40px; font:bold 24px/30px system-ui; color:#111827; z-index:1 }
+.delta,.pill { background:#dcfce7; color:#166534; border-radius:11px; font-size:12px; font-weight:600; padding:0 8px; line-height:22px; display:inline-block }
+.delta { position:absolute; left:20px; top:78px }
+.down,.s3 { background:#fee2e2; color:#991b1b }
+.spark { display:flex; gap:3px; align-items:end; position:absolute; right:20px; bottom:20px }
+.spark i { width:6px; background:#c7d2fe; border-radius:2px }
+.middle { grid-template-columns:minmax(0,1fr) 336px }
+.middle article { height:320px; position:relative; padding:20px }
+.segments { background:#f3f4f6; padding:2px; border-radius:8px; position:absolute; top:16px; right:20px }
+.segments button { width:64px; line-height:28px; border-radius:6px; color:#6b7280; font-size:13px; font-weight:600 }
+.segments button[aria-pressed=true] { background:white; color:#111827; box-shadow:0 1px 3px #11182740 }
+#plot { position:absolute; inset:72px 20px 20px; display:flex; background:repeating-linear-gradient(transparent 0 12px,#eef0f3 12px 13px,transparent 13px 54px) }
+.slot { flex:1; display:flex; align-items:end; justify-content:center; gap:12% }
+.slot i { background:#6366f1; width:68%; border-radius:4px 4px 0 0 }
+.slot .prior { background:#c7d2fe }
+.paired i { width:32% }
+#checks { margin-top:16px }
+.filter label { height:32px; gap:10px; cursor:pointer }
+.filter input { width:18px; height:18px }
+.compare { margin-top:12px; height:28px; justify-content:space-between }
+.buttons { justify-content:flex-end; gap:12px; margin-top:40px }
+#reset { border:1px solid #d1d5db }
+.table { overflow:hidden }
+.head,.order { padding:0 24px }
+.head > :nth-child(1),.order > :nth-child(1) { width:116px }
+.head > :nth-child(2),.order > :nth-child(2) { width:300px }
+.head > :nth-child(3),.order > :nth-child(3) { width:160px }
+.head > :last-child,.order > :last-child { margin-left:auto }
+.head { background:#f9fafb; color:#6b7280; height:44px; font-size:12px; font-weight:600 }
+#sort { text-align:right; justify-self:end; width:120px; height:100% }
+#sort[aria-pressed=true] { color:#4f46e5 }
+.order { contain:strict; height:52px; box-shadow:inset 0 -1px #f3f4f6 }
+.order:hover { background:#eef2ff }
+.order > :last-child { text-align:right }
+.customer { gap:10px; overflow:hidden; white-space:nowrap }
+.customer .avatar { width:28px; height:28px; font-size:12px }
+.s1 { background:#fef3c7; color:#92400e }
+.s2 { background:#dbeafe; color:#1e40af }
+.track,.fill { width:120px; display:block; height:6px; background:#e5e7eb; border-radius:3px }
+.fill { background:#6366f1 }
+.message { display:flex; gap:12px; padding:16px 20px }
+.message + .message { margin-top:12px }
+.message[role=listitem] { margin:0 }
+.message > div { min-width:0; overflow-wrap:anywhere }
+.message time { font-size:13px; color:#6b7280; margin-left:8px }
+.empty { padding-top:48px; text-align:center; color:#6b7280 }
+@container (max-width:1279px) {
+  .head > :nth-child(1),.order > :nth-child(1) { width:12% }
+  .head > :nth-child(2),.order > :nth-child(2) { width:32% }
+  .head > :nth-child(3),.order > :nth-child(3) { width:17% }
+  .head > :nth-child(4),.order > :nth-child(4) { width:18% }
+  .track { max-width:95% }
+  .spark { max-width:40%; height:44px; overflow:hidden }
+}
+@container (max-width:1100px) {
+  .shell { grid-template-columns:112px minmax(0,1fr) }
+  nav { padding:16px 8px }
+  nav button { padding:0 8px; font-size:12px; gap:3px }
+  nav b { font-size:10px; line-height:14px; padding:0 4px }
+  footer { padding:18px }
+  .brand span,footer div,nav i { display:none }
+  .spark { max-width:32%; right:12px }
+}
+@container (max-width:950px) {
+  .metrics { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .middle { grid-template-columns:1fr }
+  .head,.order { padding:0 12px }
+  .head > :nth-child(1),.order > :nth-child(1) { width:18% }
+  .head > :nth-child(2),.order > :nth-child(2) { width:40% }
+  .head > :nth-child(3),.order > :nth-child(3) { width:20% }
+  .head > :nth-child(4),.order > :nth-child(4) { display:none }
+  #search { width:27% }
+  #sort { width:22% }
+  #spinner { margin:0 15px }
+  header { padding:0 12px }
+  #export { margin-right:12px; width:76px }
+}
+@container (max-width:690px) {
+  .shell { grid-template-columns:100%; grid-template-rows:48px 56px minmax(0,1fr) }
+  aside { grid-row:auto }
+  .brand,footer,header .avatar,h1 { display:none }
+  nav { display:flex; padding:4px 8px; gap:4px }
+  nav button { width:auto; padding:0 8px; white-space:nowrap; font-size:14px }
+  #search { flex:1 }
+  #export { margin:0 }
+  main { padding:12px }
+  .metrics,.middle { gap:10px; margin-bottom:10px }
+  .middle article { padding-inline:12px }
+  .segments { right:12px }
+  .segments button { width:52px }
+  .spark,.head :first-child,.order > :first-child { display:none }
+  .head,.order { font-size:12px; padding:0 8px }
+  .head > :nth-child(2),.order > :nth-child(2) { width:45% }
+  .head > :nth-child(3),.order > :nth-child(3) { width:28% }
+  .customer { gap:4px; white-space:normal }
+  .customer .avatar { display:none }
+  .metric { padding-inline:12px }
+  .metric strong,.delta { left:12px }
+  .metric strong { font-size:21px }
+}
+</style>
+<div id="app">
+  <div class="shell">
+    <aside>
+      <div class="brand"><i></i><h2><span>Acme Analytics</span></h2></div>
+      <nav aria-label="Pages"></nav>
+      <footer><span class="avatar">AL</span><div>Ada Lovelace<small>Admin</small></div></footer>
+    </aside>
+    <header>
+      <h1></h1>
+      <input type="search" id="search" placeholder="Search customers" aria-label="Search customers">
+      <button class="switch" id="live" role="switch" aria-label="Live updates" title="Live updates"></button>
+      <span id="spinner"></span>
+      <button class="primary" id="export" aria-controls="menu">Export</button>
+      <span class="avatar">AL</span>
+      <div id="menu" hidden><button>Export CSV</button><button>Export PDF</button><button>Print</button></div>
+    </header>
+    <main></main>
+  </div>
+</div>
+<template id="jump-form">
+  <form id="jump" hidden>
+    <input type="number" id="position" min="1" required aria-label="Message number" aria-describedby="size">
+    <span id="size"></span><button class="primary" type="submit">Go</button>
+  </form>
+</template>
+<template id="overview">
+  <div class="metrics"></div>
+  <div class="middle">
+    <article><h2>Revenue</h2>
+      <div class="segments"><button>Day</button><button>Week</button><button>Month</button></div>
+      <div id="plot"></div>
+    </article>
+    <article class="filter">
+      <h2>Filters</h2><div id="checks"></div>
+      <div class="compare">Compare to previous period<button class="switch" id="compare" role="switch" aria-label="Compare to previous period"></button></div>
+      <div class="buttons"><button id="reset">Reset</button><button class="primary">Apply</button></div>
+    </article>
+  </div>
+  <section class="table" aria-label="Orders">
+    <div class="head"><span>ORDER</span><span>CUSTOMER</span><span>STATUS</span><span>PROGRESS</span><button id="sort">AMOUNT</button></div>
+    <div id="rows" role="list"></div>
+  </section>
+</template>
+<template id="order"><div class="order" role="listitem">
+  <span></span><div class="customer"><span class="avatar"></span><span></span></div>
+  <div><span class="pill"></span></div><div><span class="track"><span class="fill"></span></span></div><span></span>
+</div></template>
+<template id="message"><article class="message">
+  <span class="avatar"></span><div><strong></strong><time></time><p></p></div>
+</article></template>
+<script type="module" src="./dashboard.js"></script>
+</html>

@@ -31,7 +31,6 @@ private struct StepEnvelope<VM: Decodable>: Decodable {
   let subOps: [SubOpModel]?
   let activeSubscriptions: Int32?
   let changedSlices: [String]?
-  let slices: [String: JSONValue]?
   let cancelledEffects: [Int32]?
 
   enum CodingKeys: String, CodingKey {
@@ -43,13 +42,96 @@ private struct StepEnvelope<VM: Decodable>: Decodable {
     case subOps = "sub_ops"
     case activeSubscriptions = "active_subscriptions"
     case changedSlices = "changed_slices"
-    case slices
     case cancelledEffects = "cancelled_effects"
   }
 }
 
-private struct DebugStepEnvelope<VM: Decodable>: Decodable {
+private struct SliceKey: CodingKey {
+  let stringValue: String
+  var intValue: Int? { nil }
+  init(stringValue: String) { self.stringValue = stringValue }
+  init?(intValue: Int) { return nil }
+}
+
+// MoonBit serializes maps with unique keys. For large bridge steps, letting
+// Foundation identify the JSON types avoids throwing on every mismatched
+// Decodable probe while building the raw snapshot. Keep the typed observers
+// on the original bytes, including any fields unknown to the host.
+private enum BridgeSnapshot {
+  private enum Unsupported: Error { case value }
+
+  static func slices(_ data: Data) -> [String: JSONValue]? {
+    guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let fields = root["slices"] as? [String: Any] else { return nil }
+    return try? fields.mapValues(convert)
+  }
+
+  private static func convert(_ raw: Any) throws -> JSONValue {
+    if let text = raw as? String { return .string(text) }
+    if let n = raw as? NSNumber {
+      if CFGetTypeID(n) == CFBooleanGetTypeID() { return .bool(n.boolValue) }
+      // NSDecimalNumber can round differently from JSONDecoder. Fall back to
+      // the normal decoder for the entire slice map in that case.
+      guard !(n is NSDecimalNumber), n.doubleValue.isFinite else { throw Unsupported.value }
+      return .number(n.doubleValue)
+    }
+    if let fields = raw as? [String: Any] { return .object(try fields.mapValues(convert)) }
+    if let list = raw as? [Any] { return .array(try list.map(convert)) }
+    if raw is NSNull { return .null }
+    throw Unsupported.value
+  }
+}
+
+private struct SliceObserver {
+  weak var owner: AnyObject?
+  typealias Publish = @MainActor () -> Void
+  let prepare: (KeyedDecodingContainer<SliceKey>, SliceKey, JSONValue) -> Publish
+}
+
+// Keep the decoder local and publish only after the whole envelope is valid.
+private struct PreparedStep<VM: Decodable>: DecodableWithConfiguration {
+  struct DecodingConfiguration {
+    let observers: [String: [SliceObserver]]
+    let debug: Bool
+    let bridgeData: Data?
+  }
+  private enum DebugKey: String, CodingKey { case step }
+  private enum Fields: String, CodingKey { case slices }
   let step: StepEnvelope<VM>?
+  var snapshot: [String: JSONValue]?
+  var updates: [String: [SliceObserver.Publish]] = [:]
+
+  init(from decoder: Decoder, configuration: DecodingConfiguration) throws {
+    let source: Decoder
+    if configuration.debug {
+      let root = try decoder.container(keyedBy: DebugKey.self)
+      guard root.contains(.step), try !root.decodeNil(forKey: .step) else {
+        step = nil
+        return
+      }
+      source = try root.superDecoder(forKey: .step)
+    } else {
+      source = decoder
+    }
+    step = try StepEnvelope<VM>(from: source)
+    let fields = try source.container(keyedBy: Fields.self)
+    guard fields.contains(.slices), try !fields.decodeNil(forKey: .slices) else { return }
+    if let data = configuration.bridgeData, data.count >= 1024,
+       let fast = BridgeSnapshot.slices(data) {
+      snapshot = fast
+    } else {
+      snapshot = try fields.decode([String: JSONValue].self, forKey: .slices)
+    }
+    guard let raw = snapshot, !raw.isEmpty, !configuration.observers.isEmpty else { return }
+    let slices = try fields.nestedContainer(keyedBy: SliceKey.self, forKey: .slices)
+    for (name, value) in raw {
+      guard let observers = configuration.observers[name] else { continue }
+      let key = SliceKey(stringValue: name)
+      updates[name] = observers.compactMap { observer in
+        observer.owner == nil ? nil : observer.prepare(slices, key, value)
+      }
+    }
+  }
 }
 
 @MainActor
@@ -64,6 +146,98 @@ final class SliceBox<S: Decodable & Equatable & Sendable>: ObservableObject {
     if value != next {
       value = next
     }
+  }
+}
+
+// Scaling a one-point metric rounds to a display pixel. That gave the
+// same Dynamic Type category different breakpoints on 2x and 3x devices.
+// Use the body font ratio for both the core and the native layout.
+@MainActor
+@propertyWrapper
+struct DengFontScale: DynamicProperty {
+  #if os(iOS)
+  @Environment(\.dynamicTypeSize) private var size
+
+  private static let ratios: [DynamicTypeSize: CGFloat] = {
+    func bodySize(_ size: DynamicTypeSize) -> CGFloat {
+      let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+      return UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize
+    }
+    let base = bodySize(.large)
+    return Dictionary(uniqueKeysWithValues: DynamicTypeSize.allCases.map { ($0, bodySize($0) / base) })
+  }()
+
+  static func ratio(for size: DynamicTypeSize) -> CGFloat { ratios[size] ?? 1 }
+  var wrappedValue: CGFloat { Self.ratio(for: size) }
+  #else
+  @ScaledMetric(relativeTo: .body) private var points: CGFloat = 100
+  var wrappedValue: CGFloat { points / 100 }
+  #endif
+}
+
+// Observe the content viewport, in the same logical units as the SwiftUI grid.
+// Keep timestamps out of the comparison so a model update cannot trigger
+// another environment step when none of these platform facts changed.
+private struct DengHostFacts: Equatable {
+  let size: CGSize
+  let insets: EdgeInsets
+  let scale: CGFloat
+  let fontScale: CGFloat
+  let scheme: ColorScheme
+  let reduceMotion: Bool
+  let locale: Locale
+  let phase: ScenePhase
+}
+
+extension EnvironmentValues {
+  #if (DENGUI_IOS_CAPTURE && targetEnvironment(simulator)) || (DENGUI_SEMANTIC_PROBE && os(macOS))
+  private struct CaptureMotion: EnvironmentKey {
+    static let defaultValue = false
+  }
+  var dengCaptureReduceMotion: Bool {
+    get { self[CaptureMotion.self] }
+    set { self[CaptureMotion.self] = newValue }
+  }
+  var dengReduceMotion: Bool { accessibilityReduceMotion || dengCaptureReduceMotion }
+  #else
+  var dengReduceMotion: Bool { accessibilityReduceMotion }
+  #endif
+}
+
+private struct DengHost<VM: Decodable & Sendable>: ViewModifier {
+  let core: DengCore<VM>
+  @Environment(\.displayScale) private var scale
+  @DengFontScale private var fontScale: CGFloat
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.dengReduceMotion) private var reduceMotion
+  @Environment(\.locale) private var locale
+  @Environment(\.scenePhase) private var phase
+
+  func body(content: Content) -> some View {
+    content.background {
+      GeometryReader { proxy in
+        let facts = DengHostFacts(size: proxy.size, insets: proxy.safeAreaInsets,
+          scale: scale, fontScale: fontScale,
+          scheme: scheme, reduceMotion: reduceMotion, locale: locale, phase: phase)
+        Color.clear.onChange(of: facts, initial: true) { _, next in
+          core.start()
+          core.updateAppleEnvironment(
+            size: next.size, scale: next.scale, insets: next.insets,
+            lifecycle: next.phase == .background ? "background" : next.phase == .inactive ? "inactive" : "active",
+            fontScale: next.fontScale, colorScheme: next.scheme,
+            reduceMotion: next.reduceMotion, locale: next.locale
+          )
+        }
+      }
+      .allowsHitTesting(false)
+    }
+  }
+}
+
+extension View {
+  /// Start the core and keep its viewport and preferences in sync at the root.
+  func dengHost<VM>(_ core: DengCore<VM>) -> some View {
+    modifier(DengHost(core: core))
   }
 }
 
@@ -84,7 +258,8 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
   private var opQueue: [() -> Void] = []
   private var isDraining = false
   private var effectTasks: [Int32: Task<Void, Never>] = [:]
-  private var sliceObservers: [String: [(JSONValue) -> Bool]] = [:]
+  private var sliceObservers: [String: [SliceObserver]] = [:]
+  private var publishingSlices: [String: JSONValue]?
   private let decoder = JSONDecoder()
   private let encoder = JSONEncoder()
 
@@ -93,9 +268,9 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
     effectRuntime: EffectRuntime? = nil,
     subscriptionRuntime: SubscriptionRuntime? = nil
   ) {
-    let sharedSession = EffectRuntime.makeSharedSession()
-    let subRuntime = subscriptionRuntime ?? SubscriptionRuntime(session: sharedSession)
-    let effRuntime = effectRuntime ?? EffectRuntime(session: sharedSession)
+    let network = DengResource { EffectRuntime.makeSharedSession() }
+    let subRuntime = subscriptionRuntime ?? SubscriptionRuntime(network: network)
+    let effRuntime = effectRuntime ?? EffectRuntime(network: network)
     self.viewModel = initial
     self.effectRuntime = effRuntime
     self.subscriptionRuntime = subRuntime
@@ -123,7 +298,7 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
     moonbit_init()
     deng_setup()
     let raw = takeMoonbitString(deng_snapshot())
-    applyStepJSON(raw)
+    applyBridgeStepJSON(raw)
   }
 
   func startDebugServerIfRequested() {
@@ -139,29 +314,44 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
   func updateAppleEnvironment(
     size: CGSize,
     scale: Double,
-    lifecycle: String = "active"
+    insets: EdgeInsets = EdgeInsets(),
+    lifecycle: String = "active",
+    fontScale: Double? = nil,
+    colorScheme: ColorScheme? = nil,
+    reduceMotion: Bool = false,
+    locale: Locale = .current
   ) {
     guard size.width > 0, size.height > 0 else { return }
     #if os(macOS)
     let osName = "macos"
-    let fontScale = 1.0
+    let rawScale = fontScale ?? 1
     #else
     let osName = "ios"
-    let rawScale = Double(UIFontMetrics.default.scaledValue(for: 100.0)) / 100.0
-    let fontScale = rawScale > 0 ? rawScale : 1.0
+    let rawScale = fontScale ?? (Double(UIFontMetrics.default.scaledValue(for: 100.0)) / 100.0)
     #endif
     let nowMs = Double(Int64(Date().timeIntervalSince1970 * 1000.0))
-    let lang = Locale.current.language.languageCode?.identifier ?? Locale.current.identifier
     setEnvironment([
-      "viewport_width": .number(Double(size.width)),
-      "viewport_height": .number(Double(size.height)),
+      // SwiftUI proposes the safe content size to the root. Preserve it
+      // through Environment.safe_width()/safe_height() while also making
+      // the physical window and logical leading/trailing insets observable.
+      "viewport_width": .number(Double(size.width + insets.leading + insets.trailing)),
+      "viewport_height": .number(Double(size.height + insets.top + insets.bottom)),
+      "safe_area_top": .number(Double(insets.top)),
+      "safe_area_leading": .number(Double(insets.leading)),
+      "safe_area_bottom": .number(Double(insets.bottom)),
+      "safe_area_trailing": .number(Double(insets.trailing)),
+      "horizontal_size_class": .string(size.width < 600 ? "compact" : "regular"),
+      "vertical_size_class": .string(size.height < 480 ? "compact" : "regular"),
       "scale": .number(scale > 0 ? scale : 1.0),
-      "font_scale": .number(fontScale),
+      "font_scale": .number(rawScale > 0 ? rawScale : 1),
+      "color_scheme": .string(colorScheme.map { $0 == .dark ? "dark" : "light" } ?? ""),
+      "reduce_motion": .bool(reduceMotion),
       "now_ms": .number(nowMs),
       "lifecycle": .string(lifecycle),
       "os": .string(osName),
       "host": .string("swiftui"),
-      "locale": .string(lang),
+      // Keep the script and region for catalog matching, e.g. zh-Hant-TW.
+      "locale": .string(locale.identifier(.bcp47)),
     ])
   }
 
@@ -176,7 +366,7 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
       guard let ptr = makeMoonbitString(json) else { return }
       let raw = takeMoonbitString(deng_dispatch(ptr))
       moonbit_decref(ptr)
-      self.applyStepJSON(raw)
+      self.applyBridgeStepJSON(raw)
     }
   }
 
@@ -193,7 +383,7 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
       guard let ptr = makeMoonbitString(json) else { return }
       let raw = takeMoonbitString(deng_set_env(ptr))
       moonbit_decref(ptr)
-      self.applyStepJSON(raw)
+      self.applyBridgeStepJSON(raw)
     }
   }
 
@@ -209,7 +399,7 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
       guard let ptr = makeMoonbitString(resultJSON) else { return }
       let raw = takeMoonbitString(deng_resolve(effectId, ptr))
       moonbit_decref(ptr)
-      self.applyStepJSON(raw)
+      self.applyBridgeStepJSON(raw)
     }
   }
 
@@ -260,6 +450,24 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
     #endif
   }
 
+  // A synchronous, read-only request over the existing six-symbol ABI.
+  // No debug server, operation queue drain or step application during rendering.
+  func readRows(_ key: String, offset: Int, limit: Int, generation: Int) -> Data? {
+    guard (0...Int(Int32.max)).contains(offset), (1...100).contains(limit),
+          (1...Int(Int32.max)).contains(generation),
+          let request = try? JSONSerialization.data(withJSONObject: [
+            "cmd": "slice_page", "key": key, "offset": offset,
+            "limit": limit, "generation": generation,
+          ]), let ptr = makeMoonbitString(String(decoding: request, as: UTF8.self)) else { return nil }
+    defer { moonbit_decref(ptr) }
+    #if targetEnvironment(simulator)
+    if ProcessInfo.processInfo.arguments.contains("--trace-rows") {
+      NSLog("DengRows offset=%ld limit=%ld generation=%ld", offset, limit, generation)
+    }
+    #endif
+    return Data(takeMoonbitString(deng_debug(ptr)).utf8)
+  }
+
   func handleDebugCommand(_ line: String) -> String {
     drainQueue()
     guard let ptr = makeMoonbitString(line) else {
@@ -267,38 +475,34 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
     }
     let response = takeMoonbitString(deng_debug(ptr))
     moonbit_decref(ptr)
-    if let data = response.data(using: .utf8) {
-      do {
-        let envelope = try decoder.decode(DebugStepEnvelope<VM>.self, from: data)
-        if let step = envelope.step {
-          applyStep(step)
-        }
-      } catch {
-        recordDecodeError(context: "debug_response", payloadSnippet: response, error: error)
-      }
-    }
+    applyStepJSON(response, debug: true)
     return response
   }
 
-  func applyStepJSON(_ raw: String) {
-    guard let data = raw.data(using: .utf8) else {
-      recordDecodeError(
-        context: "step",
-        payloadSnippet: raw,
-        error: NSError(domain: "DengCore", code: -1, userInfo: [NSLocalizedDescriptionKey: "invalid UTF-8"])
-      )
-      return
-    }
+  private enum StepSource { case bridge, debug, external }
+
+  func applyBridgeStepJSON(_ raw: String) {
+    receive(raw, from: .bridge)
+  }
+
+  func applyStepJSON(_ raw: String, debug: Bool = false) {
+    receive(raw, from: debug ? .debug : .external)
+  }
+
+  private func receive(_ raw: String, from source: StepSource) {
     do {
-      let step = try decoder.decode(StepEnvelope<VM>.self, from: data)
-      applyStep(step)
+      try applyStep(Data(raw.utf8), from: source)
     } catch {
-      recordDecodeError(context: "step", payloadSnippet: raw, error: error)
+      recordDecodeError(context: source == .debug ? "debug_response" : "step", payloadSnippet: raw, error: error)
     }
   }
 
   func decodeSlice<S: Decodable>(_ key: String, as type: S.Type) -> S? {
     guard let value = slices[key] else { return nil }
+    return decodeSliceValue(value, key: key, as: type)
+  }
+
+  private func decodeSliceValue<S: Decodable>(_ value: JSONValue, key: String, as type: S.Type) -> S? {
     do {
       let data = try encoder.encode(value)
       return try decoder.decode(S.self, from: data)
@@ -313,40 +517,43 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
     initial: S
   ) -> SliceBox<S> {
     let box = SliceBox(initial: initial)
-    if let current = decodeSlice(key, as: S.self) {
+    // A synchronous @Published listener can subscribe between preparing
+    // updates and assigning this key. It missed the prepared observer list.
+    if let value = publishingSlices?[key] ?? slices[key], value != .null,
+       let current = decodeSliceValue(value, key: key, as: S.self) {
       box.update(current)
     }
-    var observers = sliceObservers[key] ?? []
-    observers.append { [weak box, weak self] value in
-      guard let box, let self else { return false }
-      do {
-        let data = try self.encoder.encode(value)
-        let decoded = try self.decoder.decode(S.self, from: data)
-        box.update(decoded)
-      } catch {
-        self.recordDecodeError(
-          context: "slice observer '\(key)' as \(S.self)",
-          payloadValue: value,
-          error: error
-        )
+    sliceObservers[key, default: []].append(SliceObserver(owner: box) { [weak box, weak self] slices, name, value in
+      if value == .null {
+        return { [weak box] in box?.update(initial) }
       }
-      return true
-    }
-    sliceObservers[key] = observers
+      do {
+        let decoded = try slices.decode(S.self, forKey: name)
+        return { [weak box] in box?.update(decoded) }
+      } catch {
+        return { [weak box, weak self] in
+          guard box != nil else { return }
+          self?.recordDecodeError(
+            context: "slice observer '\(key)' as \(S.self)",
+            payloadValue: value,
+            error: error
+          )
+        }
+      }
+    })
     return box
   }
 
-  private func notifySliceObservers(key: String, value: JSONValue) {
-    guard var observers = sliceObservers[key] else { return }
-    observers = observers.filter { $0(value) }
-    if observers.isEmpty {
-      sliceObservers.removeValue(forKey: key)
-    } else {
-      sliceObservers[key] = observers
-    }
-  }
-
-  private func applyStep(_ step: StepEnvelope<VM>) {
+  private func applyStep(_ data: Data, from source: StepSource) throws {
+    let prepared = try decoder.decode(
+      PreparedStep<VM>.self, from: data,
+      configuration: .init(observers: sliceObservers, debug: source == .debug,
+                           bridgeData: source == .bridge ? data : nil)
+    )
+    guard let step = prepared.step else { return }
+    let previous = publishingSlices
+    publishingSlices = prepared.snapshot
+    defer { publishingSlices = previous }
     rev = step.rev
     pendingEffects = step.pendingEffects
     activeSubscriptions = step.activeSubscriptions ?? activeSubscriptions
@@ -357,13 +564,17 @@ final class DengCore<VM: Decodable & Sendable>: ObservableObject {
         effectTasks.removeValue(forKey: effectId)
       }
     }
-    if let stepSlices = step.slices {
+    if let stepSlices = prepared.snapshot {
       for (key, value) in stepSlices {
         if value == .null {
           slices.removeValue(forKey: key)
         } else {
           slices[key] = value
-          notifySliceObservers(key: key, value: value)
+        }
+        if let updates = prepared.updates[key] {
+          for publish in updates { publish() }
+          sliceObservers[key]?.removeAll { $0.owner == nil }
+          if sliceObservers[key]?.isEmpty == true { sliceObservers[key] = nil }
         }
       }
     }

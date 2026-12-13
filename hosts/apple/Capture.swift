@@ -8,7 +8,7 @@ typealias DengPlatformView = UIView
 #endif
 
 @MainActor
-func hostCaptureResponse(_ line: String, view: DengPlatformView?) -> String? {
+func hostCaptureResponse(_ line: String, view: DengPlatformView?, sheet: DengPlatformView? = nil) -> String? {
   guard let data = line.data(using: .utf8),
         let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
         object["cmd"] as? String == "screenshot" else { return nil }
@@ -29,6 +29,34 @@ func hostCaptureResponse(_ line: String, view: DengPlatformView?) -> String? {
     return captureJSON(["ok": false, "error": "bitmap allocation failed"])
   }
   view.cacheDisplay(in: view.bounds, to: rep)
+  #if DENGUI_SEMANTIC_PROBE
+  // AppKit hosts a native sheet in another window. Draw only the
+  // application's own attached content at its actual window coordinates.
+  if let sheet {
+    sheet.layoutSubtreeIfNeeded()
+    guard let parent = view.window, let child = sheet.window,
+          parent.attachedSheet === child, child.contentView === sheet,
+          let overlay = sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds),
+          let context = NSGraphicsContext(bitmapImageRep: rep)?.cgContext else {
+      return captureJSON(["ok": false, "error": "cannot capture attached sheet"])
+    }
+    sheet.cacheDisplay(in: sheet.bounds, to: overlay)
+    let target = parent.convertFromScreen(child.convertToScreen(sheet.convert(sheet.bounds, to: nil)))
+    guard let image = overlay.cgImage, target.intersects(view.convert(view.bounds, to: nil)) else {
+      return captureJSON(["ok": false, "error": "no visible sheet content"])
+    }
+    // The sheet's hosting view leaves the native toolbar background
+    // transparent. Resolve its own window color in the sheet appearance.
+    // NSGraphicsContext already uses the representation's point scale.
+    context.saveGState()
+    sheet.effectiveAppearance.performAsCurrentDrawingAppearance {
+      context.setFillColor(child.backgroundColor.cgColor)
+      context.fill(target)
+    }
+    context.draw(image, in: target)
+    context.restoreGState()
+  }
+  #endif
   guard let png = rep.representation(using: .png, properties: [:]) else {
     return captureJSON(["ok": false, "error": "png encoding failed"])
   }

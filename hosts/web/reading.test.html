@@ -1,0 +1,976 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Semantic UI conformance</title>
+<link rel="stylesheet" href="./deng-semantic.css">
+<body style="margin:0">
+<main id="app"></main>
+<script>
+window.addEventListener('error', event => {
+  document.documentElement.dataset.result = 'fail';
+  document.body.textContent = event.message || ('Module load failed: ' + (event.target.src || event.target.tagName));
+}, true);
+</script>
+<script type="module">
+import { core, journal } from './reading.js';
+import { createDengCore } from './deng-core.js';
+import { mountSemantic } from './deng-semantic.js';
+import fixtures from './fixtures.json' with { type: 'json' };
+import { reconcile, reconcileFixedRows } from './deng-keyed.js';
+const {inventory,detail,timeline} = fixtures;
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+const get = (selector) => document.querySelector(selector);
+const byId = (id) => get('[data-du-id="' + id + '"]');
+const act = (id) => journal.command({ cmd: 'activate', id, rev: journal.inspect().rev });
+function checkFrame(target, group, elapsed_ms, baseOpacity = 1, session = journal) {
+  const animation = target.getAnimations().find(a => a.id === 'du-reveal');
+  check(animation,'missing reveal for '+target.tagName);
+  animation.pause();
+  animation.currentTime = elapsed_ms;
+  const expected = session.command({cmd:'layout',width:innerWidth,elapsed_ms}).groups[group].frame;
+  const style = getComputedStyle(target);
+  const matrix = new DOMMatrixReadOnly(style.transform);
+  check(Math.abs(Number(style.opacity)-baseOpacity*expected.opacity)<0.001,
+    target.tagName+' opacity at '+elapsed_ms+' got '+style.opacity+' expected '+baseOpacity*expected.opacity+
+    ' timing '+JSON.stringify(animation.effect.getComputedTiming()));
+  check(Math.abs(matrix.m42-expected.offset_y)<0.01,'offset mismatch at '+elapsed_ms);
+  check(Math.abs(matrix.a-expected.scale)<0.001,'scale mismatch at '+elapsed_ms);
+}
+// Independently compute the minimum number of insertions by enumerating
+// subsequences of four identities. Include removals, new nodes and rotations.
+function keyedCases() {
+  const box = document.createElement('div');
+  const nodes = Array.from({length:4}, () => document.createElement('button'));
+  const cases = [];
+  function visit(prefix) {
+    cases.push(prefix);
+    for (const el of nodes) if (!prefix.includes(el)) visit([...prefix,el]);
+  }
+  visit([]);
+  const observer = new MutationObserver(() => {});
+  observer.observe(box,{childList:true});
+  for (const before of cases) for (const after of cases) {
+    box.replaceChildren(...before);
+    observer.takeRecords();
+    reconcile(box,after);
+    const inserts = observer.takeRecords().reduce((n,r) => n + r.addedNodes.length,0);
+    check(box.childElementCount === after.length && after.every((el,i) => box.children[i] === el), 'keyed order');
+    let best = 0;
+    for (let bits=1; bits < (1 << before.length); bits++) {
+      const subsequence = before.filter((_,i) => bits & (1 << i));
+      let pos = 0;
+      for (const el of after) if (subsequence[pos] === el) pos++;
+      if (pos === subsequence.length) best = Math.max(best,pos);
+    }
+    check(inserts === after.length-best,'excess keyed moves');
+  }
+  observer.disconnect();
+  box.replaceChildren();
+  document.body.append(box);
+  for (const el of nodes) el.style.height = '24px';
+  for (const next of [nodes, [nodes[3],nodes[1],nodes[2]], [nodes[0],nodes[2],nodes[1],nodes[3]], []]) {
+    const focus = nodes[1].isConnected && next.includes(nodes[1]);
+    if (focus) nodes[1].focus();
+    reconcileFixedRows(box,next,24,2);
+    const actual = box.querySelectorAll('button');
+    check(actual.length === next.length && next.every((el,i) => actual[i] === el),'block order');
+    check(box.offsetHeight === next.length*24,'partial block height');
+    if (focus && box.moveBefore) check(document.activeElement === nodes[1],'cross-block focus');
+  }
+  for (const pair of [[0,1],[Infinity,1],[1,-1],[1,1.5]]) {
+    let rejected = false;
+    try { reconcileFixedRows(box,nodes,...pair); } catch(e) { rejected = e instanceof RangeError; }
+    check(rejected && !box.childElementCount,'invalid block arguments');
+  }
+  box.remove();
+}
+function checkRowTransitions() {
+  let update;
+  const panel = document.createElement('div');
+  document.body.append(panel);
+  const host = mountSemantic(panel, {
+    subscribeSlice(_, callback) { update = callback; return () => {}; },
+  }, 'stock');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const base = inventory.screen;
+  const layout = [{ ...base.layout[0], motion: timeline.motion }];
+  const item = id => ({ kind:'row', id, title:{kind:'literal',text:id}, tone:'default' });
+  try {
+    for (const sample of timeline.samples) {
+      // Control semantic timestamps without pausing the browser's rendering clock.
+      Object.defineProperty(performance, 'now', { value: () => sample.time, configurable:true });
+      const items = sample.ids.map(item);
+      if (sample.time === 240) items[0].title.text += ' updated';
+      update({ ...base, layout, sections: [{id:'stock',items}] });
+      const rows = [...panel.querySelectorAll('.du-row')];
+      check(rows.length === items.length, 'wrong row count at '+sample.time);
+      for (const [i,row] of rows.entries()) {
+        const expected = !reduced && sample.reveal.includes(items[i].id);
+        const animations = row.getAnimations().filter(a => a.id === 'du-reveal');
+        check(animations.length === Number(expected), 'wrong row motion at '+sample.time+' for '+items[i].id);
+        if (expected) checkFrame(row,0,90,1,host);
+        else check(getComputedStyle(row).opacity === '1', 'interrupted row still faded');
+      }
+    }
+  } finally {
+    delete performance.now;
+    host.destroy();
+    panel.remove();
+  }
+}
+
+function checkSharedGrid() {
+  const panel = document.createElement('div');
+  const root = document.documentElement;
+  const old = root.style.fontSize;
+  panel.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden';
+  document.body.appendChild(panel);
+  const host = mountSemantic(panel, {
+    subscribeSlice(_, cb) { cb(fixtures.grid.page); return () => {}; }
+  }, 'grid');
+  try {
+    const grid = panel.querySelectorAll('.du-grid')[1];
+    check(grid && fixtures.grid.cases.length, 'missing grid samples');
+    for (const item of fixtures.grid.cases) {
+      panel.style.width = item.width+'px';
+      root.style.fontSize = (16*item.font_scale)+'px';
+      const boxes = Array.from(grid.children, el => el.getBoundingClientRect());
+      const count = boxes.filter(box => box.top === boxes[0].top).length;
+      const note = ' width '+item.width+' font '+item.font_scale;
+      check(count === item.columns,'grid columns '+count+note);
+      for (const box of boxes) {
+        check(Math.abs(box.width-item.column_width) < 0.05,'grid track '+box.width+note);
+      }
+      const plan = host.command({cmd:'layout',width:item.width,font_scale:item.font_scale,
+        reduce_motion:item.reduce_motion});
+      check(plan.groups[1].motion.ms === item.ms && plan.groups[1].columns === count, 'grid plan'+note);
+    }
+  } finally {
+    root.style.fontSize = old;
+    host.destroy();
+    panel.remove();
+  }
+}
+
+function checkGraphic() {
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const page = structuredClone(fixtures.graphics);
+  let send, failed = 0;
+  const host = mountSemantic(get('#app'), {
+    subscribeSlice(_, cb) {
+      send = () => cb(structuredClone(page));
+      send();
+      return () => {};
+    }
+  }, 'studio', { onError: () => failed++ });
+  const [area,bars] = document.querySelectorAll('.du-graphic');
+  check(area.getAttribute('role') === 'img' && area.ariaLabel.includes('654 visits'), 'graphic semantics');
+  const plot = area.querySelector('svg');
+  const marker = plot.querySelector('circle');
+  check(plot.getAttribute('aria-hidden') === 'true' && plot.getBoundingClientRect().height === 144, 'canvas height');
+  check(marker.getAttribute('cx') === '97.6%' && marker.getAttribute('r') === '8' &&
+    Math.abs(marker.getBoundingClientRect().width - 16) < .05, 'constant marker size');
+  check(bars.querySelectorAll('polygon').length === 13, 'signed bars');
+  const bar = bars.querySelector('polygon');
+  const report = host.command({cmd:'content'}).items[0].item;
+  check(report.kind === 'graphic' && report.values.length === 14 && !report.shapes, 'graphic summary');
+  const graphic = page.sections[0].items[0].graphic;
+  const shape = graphic.shapes.at(-1);
+  const x = shape.points[0][0];
+  shape.points[0][0] = x-100;
+  send();
+  check(area.querySelector('svg') === plot && bar === bars.querySelector('polygon'), 'stable vector nodes');
+  check(plot.getAnimations().length === Number(!reduced), 'graphic motion');
+  shape.points[0][0] = x;
+  send();
+  check(plot.getAnimations().length === 0, 'interrupted graphic motion');
+  const valid = structuredClone(graphic);
+  for (const mutate of [
+    g => g.shapes.at(-1).points[0] = [-1,0],
+    g => g.shapes.at(-1).points[0] = [1,2,3],
+    g => g.shapes.at(-1).points[0] = [1.5,0],
+    g => { g.height = 48; g.shapes.at(-1).size = 24; },
+    g => g.shapes.at(-1).paint.opacity = 101,
+    g => g.values[0] = 2147483648,
+  ]) {
+    const before = failed;
+    mutate(graphic);
+    send();
+    check(failed === before + 1 && !host.inspect().ok && get('#app .du-screen').hidden,
+      'invalid graphic left prior controls active');
+    Object.assign(graphic,structuredClone(valid));
+    send();
+    check(host.inspect().ok && get('.du-graphic') && !get('#app .du-screen').hidden, 'valid graphic did not recover');
+  }
+  host.destroy();
+}
+
+function checkProgress() {
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const page = structuredClone(fixtures.progress);
+  const [transfer] = page.sections[0].items;
+  let update;
+  const host = mountSemantic(get('#app'), {
+    subscribeSlice(_, cb) {
+      update = () => cb(structuredClone(page));
+      update();
+      return () => {};
+    },
+  }, 'transfer');
+  const [bar, busy] = document.querySelectorAll('[role=progressbar]');
+  const card = bar.closest('.du-list');
+  const [advance, reset] = card.querySelectorAll('.du-button');
+  const last = reset.getBoundingClientRect();
+  check(last.height >= 44 && last.top - advance.getBoundingClientRect().bottom >= 8 &&
+    card.getBoundingClientRect().bottom - last.bottom >= 15.99, 'button spacing inside card');
+  const fill = bar.querySelector('.du-progress-fill');
+  const fraction = () => new DOMMatrixReadOnly(getComputedStyle(fill).transform).a;
+  check(bar.ariaLabel === 'Photo upload' && bar.ariaValueText === '25%' &&
+    bar.ariaValueNow === '1' && bar.ariaValueMax === '4', 'progress semantics');
+  check(fraction() === .25 && !fill.getAnimations().length, 'initial fill');
+  check(!busy.hasAttribute('aria-valuenow') && busy.ariaValueText === 'Preparing',
+    'indeterminate semantics');
+  check(busy.getAnimations({subtree:true}).length === (reduced ? 0 : 1), 'indeterminate motion');
+  transfer.completed = 3;
+  transfer.label.text = '75%';
+  update();
+  check(fill.isConnected && bar.ariaValueNow === '3' && bar.ariaValueText === '75%',
+    'progress state lagged behind animation');
+  if (reduced) {
+    check(!fill.getAnimations().length && fraction() === .75, 'reduced progress');
+  } else {
+    const [animation] = fill.getAnimations();
+    check(animation && animation.effect.getTiming().duration === 320, 'progress duration');
+    animation.pause();
+    animation.currentTime = 160;
+    check(Math.abs(fraction() - .5) < .001,'midpoint of continuous progress');
+  }
+  page.layout[0].motion.ms = 0;
+  transfer.completed = 4;
+  transfer.label.text = '100%';
+  update();
+  check(fraction() === 1 && !bar.getAnimations({subtree:true}).length &&
+    !busy.getAnimations({subtree:true}).length, 'disabling progress motion');
+  transfer.completed = null;
+  transfer.label.text = 'Checking a longer localized status on a small screen';
+  update();
+  check(!bar.hasAttribute('aria-valuenow') && bar.scrollWidth <= bar.clientWidth + 1 &&
+    document.documentElement.scrollWidth <= innerWidth, 'unknown progress overflow');
+  host.destroy();
+}
+
+function checkTextField() {
+  const events = [];
+  const form = structuredClone(inventory.screen);
+  const query = form.sections[0].items.find(i => i.id === 'query');
+  let update;
+  const host = mountSemantic(get('#app'), {
+    subscribeSlice(_, notify) {
+      update = () => notify(structuredClone(form));
+      update();
+      return () => {};
+    },
+    dispatch(event) {
+      events.push(event);
+      query.value = event.$dengui_text.value;
+      update();
+    },
+  }, 'form');
+  const input = byId('query');
+  check(input.labels[0].textContent === 'Search' && input.placeholder === 'Part name', 'field label');
+  check(byId('fixed').disabled && byId('fixed').value === '北区', 'disabled field');
+  check(document.documentElement.scrollWidth <= innerWidth, 'field overflow');
+  const rev = host.inspect().rev;
+  const edit = (value, start = value.length, composing = false) => {
+    input.value = value;
+    input.setSelectionRange(start, start);
+    input.dispatchEvent(new InputEvent('input', { bubbles:true, isComposing:composing }));
+  };
+  input.focus();
+  input.dispatchEvent(new CompositionEvent('compositionstart'));
+  edit('yue', 3, true);
+  update();
+  check(!events.length && input.value === 'yue', 'interrupted IME');
+  edit('月光🌙', 4, true);
+  input.dispatchEvent(new CompositionEvent('compositionend'));
+  input.dispatchEvent(new InputEvent('input'));
+  check(events.length === 1 && events[0].$dengui_text.id === inventory.edit.$dengui_text.id &&
+    events[0].$dengui_text.value === inventory.edit.$dengui_text.value, 'composition was not committed once');
+  edit('月色光🌙', 2);
+  check(input === document.activeElement && input === byId('query') && input.selectionStart === 2,
+    'lost field focus or selection on echo');
+  check(!host.command({cmd:'edit', rev, id:'query', value:'stale'}).ok, 'stale edit');
+  const available = host.command({cmd:'actions', role:'text_field'});
+  const template = available.items[0];
+  check(available.total === 1 && template.needs_value && template.command.id === 'query' &&
+    !Object.hasOwn(template.command, 'value') && !JSON.stringify(available).includes('月色') &&
+    !host.command(template.command).ok && input.value === '月色光🌙', 'unsafe edit template');
+  check(host.command({...template.command, value:''}).ok &&
+    input.value === '' && events.length === 3, 'agent clear');
+  byId('open').click();
+  edit('hidden');
+  check(events.length === 3, 'hidden edit');
+  host.destroy();
+  edit('detached');
+  check(events.length === 3, 'detached edit');
+}
+
+// One scrolling page with a real MoonBit layout, a generated million-row
+// source and a separate sheet source. Exercise browser geometry and paging
+// without materializing the fixture or reading data during inspection.
+function checkPageSource() {
+  const listeners = new Map(), events = [];
+  let reads = 0, generation = 1;
+  const count = 1000000;
+  const page = { ...inventory.screen, row_source:'catalog' };
+  const host = mountSemantic(get('#app'), {
+    subscribeSlice(key, cb) {
+      listeners.set(key,cb);
+      if (key === 'main') cb(page);
+      else if (key === 'catalog') cb({count,generation});
+      else cb({count:inventory.page.total,generation:1});
+      return () => listeners.delete(key);
+    },
+    readRows(key, offset, limit, version) {
+      if (key === 'rows') return { ...inventory.page, offset, items:inventory.page.items.slice(offset,offset+limit) };
+      check(key === 'catalog' && version === generation && limit <= 100, 'page request');
+      reads += limit;
+      const items = Array.from({length:Math.min(limit,count-offset)},(_,i) => {
+        const index = offset+i, id = 'item-'+index;
+        const row = structuredClone(inventory.page.items[0]);
+        row.id = id;
+        row.title.text = 'Product '+index;
+        row.action.event_json.$dengui_row = {key,generation,index,id};
+        return row;
+      });
+      return {ok:true,offset,items,total:count,generation};
+    },
+    dispatch(event) { events.push(event); },
+  }, 'main', {onError(e){throw e;}});
+  const port = get('.du-scroll');
+  const scroll = y => { port.scrollTop = y; port.dispatchEvent(new Event('scroll')); };
+  const before = reads;
+  check(before > 0 && before < 100 && port.scrollTop === 0, 'initial page window '+before);
+  check(host.inspect().row_source === 'catalog' && reads === before, 'page inspect read data');
+  const first = byId('item-0');
+  const activate = id => host.command({cmd:'activate',id,rev:host.inspect().rev});
+  check(activate('open').row_source === 'rows', 'sheet source');
+  first.click();
+  check(!get('.du-confirm').open && !host.command({cmd:'rows',key:'catalog'}).ok &&
+    listeners.has('catalog') && listeners.has('rows'), 'hidden page dispatched');
+  check(host.command({cmd:'dismiss',rev:host.inspect().rev}).row_source === 'catalog' &&
+    !listeners.has('rows') && byId('item-0') === first, 'page lost during sheet');
+  scroll(55);
+  const list = port.querySelector('[role=list]');
+  first.focus({preventScroll:true});
+  listeners.get('catalog')({count,generation:++generation});
+  check(port.scrollTop === 55 && list === port.querySelector('[role=list]') &&
+    list && !first.isConnected && document.activeElement === byId('item-0'),
+    'generation lost header scroll, focus or list identity');
+  scroll(port.scrollHeight);
+  const last = byId('item-999999');
+  check(last && last.getBoundingClientRect().bottom <= port.getBoundingClientRect().bottom+1 &&
+    last.getBoundingClientRect().bottom > port.getBoundingClientRect().top,
+    'last row not visible at scroll position ' + port.scrollTop);
+  check(!first.isConnected && reads < 300, 'unbounded scroll');
+  const anchored = () => [...port.querySelectorAll('[aria-posinset]')].find(el =>
+    el.getBoundingClientRect().bottom > port.getBoundingClientRect().top+24);
+  scroll(port.scrollHeight * 0.55);
+  const pivot = anchored(), top = pivot.getBoundingClientRect().top;
+  const title = get('.du-title');
+  title.style.paddingBottom = '70px';
+  port.dispatchEvent(new Event('scroll'));
+  check(anchored() === pivot && Math.abs(pivot.getBoundingClientRect().top-top)<1, 'header shifted row');
+  scroll(port.scrollHeight);
+  const stale = byId('item-999999');
+  stale.click();
+  check(get('.du-confirm').open && !host.command({cmd:'rows'}).ok, 'page confirm');
+  listeners.get('catalog')({count,generation:++generation});
+  stale.click();
+  check(!get('.du-confirm').open && !events.length, 'stale page confirmation');
+  byId('item-999999').click();
+  get('.du-confirm .du-destructive').click();
+  check(events.length === 1 && events[0].$dengui_row.index === count-1, 'page dispatch');
+  listeners.get('main')(inventory.screen);
+  check(!get('.du-page-rows') && !get('.du-scroll') && !listeners.has('catalog'), 'source removal');
+  host.destroy();
+  check(listeners.size === 0,'dangling row source');
+}
+
+function checkModelSheet() {
+  const listeners = new Map(), events = [];
+  const host = mountSemantic(get('#app'), {
+    subscribeSlice(key, cb) {
+      listeners.set(key,cb);
+      cb(key === 'main' ? detail : {count:key === 'lines' ? 2 : 0, generation:1});
+      return () => listeners.delete(key);
+    },
+    readRows(key, start, n) {
+      check(key === 'lines' && start === 0 && n === 2, 'short source read');
+      return {items:[0,1].map(i => ({...detail.sections[0].items[0],id:'line-'+i}))};
+    },
+    dispatch(event) { events.push(event); },
+  }, 'main', {onError(e) { throw e; }});
+  const sheet = get('.du-sheet');
+  const oldDone = sheet.querySelector('.du-link');
+  const port = sheet.querySelector('.du-sheet-rows');
+  const lines = [...port.querySelectorAll('.du-row')];
+  check(lines.length === 2 && port.clientHeight > 0, 'missing modal rows');
+  const [a,b] = lines.map(row => row.getBoundingClientRect());
+  check(Math.abs(b.top-a.bottom-detail.style.gap) < 1 &&
+    parseFloat(getComputedStyle(lines[0]).borderRadius) === detail.style.radius,
+    'modal rows must use the page spacing and radius');
+  check(Math.abs(port.clientHeight - (b.bottom-a.top)) < 2,
+    'short sheet should fit the measured items');
+  const save = byId('save');
+  check(save.offsetWidth === save.parentElement.clientWidth-32 &&
+    parseFloat(getComputedStyle(sheet).paddingLeft) === detail.style.inset,
+    'modal button and page inset');
+  check(sheet.open && host.inspect().sheet === 'detail-3' && listeners.has('lines'), 'controlled sheet');
+  sheet.dispatchEvent(new Event('cancel',{cancelable:true}));
+  check(!sheet.open && events.length === 1 && events[0].event.join('/') === 'Close/3' &&
+        listeners.has('messages') && !listeners.has('lines'), 'dismiss event or row cleanup');
+  listeners.get('main')(structuredClone(detail));
+  oldDone.click();
+  check(sheet.open && events.length === 1, 'a stale toolbar dismissed a reopened sheet');
+  byId('save').click();
+  check(!sheet.open && events.length === 2 && events[1].event.join('/') === 'Save/3', 'save and close');
+  listeners.get('main')(structuredClone(detail));
+  const hidden = structuredClone(detail);
+  delete hidden.presentation;
+  listeners.get('main')(hidden);
+  check(!sheet.open && events.length === 2, 'model close echoed a native dismissal');
+  host.destroy();
+  check(listeners.size === 0,'controlled sheet retained its subscriptions');
+}
+
+function checkSplitDetail() {
+  if (innerWidth < 804) return;
+  const listeners = new Map(), events = [];
+  const split = fixtures.split;
+  let pageReads = 0;
+  const host = mountSemantic(get('#app'), {
+    subscribeSlice(key, cb) {
+      check(!listeners.has(key), 'duplicate subscription '+key);
+      listeners.set(key, cb);
+      cb(key === 'main' ? split : {count:key === 'lines' ? 2 : 1000000, generation:1});
+      return () => listeners.delete(key);
+    },
+    readRows(key, offset, count, generation) {
+      const total = key === 'lines' ? 2 : 1000000;
+      if (key === 'messages') pageReads++;
+      check(count <= 100 && generation === 1, 'unbounded split read');
+      const items = Array.from({length:Math.min(count,total-offset)}, (_,i) => {
+        const index = i + offset;
+        if (key === 'lines') return {...split.sections[0].items[0], id:'line-'+index};
+        const row = structuredClone(inventory.page.items[0]);
+        const id = 'message-'+index;
+        row.id = id;
+        row.action.event_json.$dengui_row = {key,index,generation,id};
+        return row;
+      });
+      return {ok:true,total,offset,generation,items};
+    },
+    dispatch(event) { events.push(event); },
+  }, 'main', {onError(e) { throw e; }});
+  const page = get('.du-page'), sheet = get('.du-sheet');
+  const first = byId('message-0'), save = byId('save');
+  const view = host.inspect();
+  check(sheet.open && !sheet.matches(':modal') && view.split && view.page_row_source === 'messages',
+    'detail should allow interaction with the page');
+  const left = page.getBoundingClientRect(), right = sheet.getBoundingClientRect();
+  check(left.top === right.top && Math.abs(left.width-right.width) < 1 &&
+    right.left-left.right === split.style.gap && right.right <= innerWidth, 'pane bounds');
+  const [a,b] = [...sheet.querySelectorAll('.du-sheet-rows .du-row')].map(el => el.getBoundingClientRect());
+  check(Math.abs(b.top - a.bottom - split.style.gap) < 1, 'inline rows must use the page spacing');
+  const originalLines = listeners.get('lines');
+  check(host.command({cmd:'rows',key:'messages',limit:1}).total === 1000000 &&
+    host.command({cmd:'rows'}).total === 2, 'split row addressing');
+  const before = pageReads;
+  check(byId('message-3').ariaCurrent === 'true' && !first.hasAttribute('aria-current'), 'initial selection');
+  listeners.get('main')({...split,selected_row:'message-0'});
+  check(first.ariaCurrent === 'true' && !byId('message-3').hasAttribute('aria-current') &&
+    pageReads === before && byId('message-0') === first, 'selecting a row reloaded the page');
+  listeners.get('main')({...split,selected_row:'message-999999'});
+  check(!get('[aria-current]') && pageReads === before, 'offscreen selection loaded the page');
+  first.focus();
+  page.scrollTop = 41;
+  listeners.get('main')(detail);
+  check(sheet.matches(':modal') && !host.command({cmd:'rows',key:'messages'}).ok,
+    'page remained accessible under modal');
+  first.click();
+  check(!get('.du-confirm').open && !events.length, 'page click under modal');
+  listeners.get('main')(split);
+  check(!sheet.matches(':modal') && !events.length && save === byId('save') &&
+    first === byId('message-0') && page.scrollTop === 41 && listeners.size === 3 &&
+    listeners.get('lines') === originalLines,
+    'reflow lost focus targets, state or bindings');
+  first.click();
+  check(get('.du-confirm').open && !host.command({cmd:'rows'}).ok, 'split page confirmation');
+  get('.du-confirm .du-destructive').click();
+  check(events.length === 1 && events[0].$dengui_row.key === 'messages',
+    'confirmation went to the wrong pane');
+  save.click();
+  check(!sheet.open && !get('.du-split') && events.length === 2 &&
+    events[1].event.join('/') === 'Save/3', 'inline save');
+  listeners.get('main')(split);
+  byId('save').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  check(!sheet.open && events.length === 3 && events[2].event.join('/') === 'Close/3', 'Escape');
+  host.destroy();
+  check(listeners.size === 0,'split pane retained subscriptions');
+}
+
+// The row source can change independently from the screen. Only an exact
+// visual match in a freshly verified slot is eligible to keep its button.
+function checkRowUpdates() {
+  const events = [];
+  const count = 1000000;
+  let generation = 1, change, selected = 1, disabled = false, swapped = false;
+  const host = mountSemantic(get('#app'), {
+    subscribeSlice(key, cb) {
+      if (key === 'main') cb({...inventory.screen, row_source:'catalog'});
+      else {
+        change = () => cb({count,generation:++generation});
+        cb({count,generation});
+      }
+      return () => {};
+    },
+    readRows(key, offset, n, version) {
+      check(key === 'catalog' && n <= 100 && version === generation, 'old version read');
+      const items = Array.from({length:n}, (_,i) => {
+        const index = offset+i;
+        const id = 'item-'+(swapped && index < 2 ? 1-index : index);
+        const item = structuredClone(inventory.page.items[0]);
+        item.id = id;
+        item.title.text = id;
+        item.tone = 'default';
+        item.disabled = index === 0 && disabled;
+        item.action.confirm = null;
+        item.action.event_json.$dengui_row = {key,generation,index,id};
+        if (index === selected) item.accessory = {kind:'checkmark'};
+        return item;
+      });
+      return {ok:true,offset,items,total:count,generation};
+    },
+    dispatch(event) { events.push(event.$dengui_row); },
+  }, 'main', {onError(e){throw e;}});
+  const port = get('.du-scroll'), list = port.querySelector('[role=list]');
+  const first = byId('item-0'), second = byId('item-1'), third = byId('item-2');
+  const before = [...list.children];
+  second.focus({preventScroll:true});
+  const height = second.getBoundingClientRect().height;
+  selected = -1;
+  change();
+  check(before.every((el,i) => el === list.children[i]) && second === document.activeElement &&
+    second === byId('item-1') && !second.querySelector('.du-checkmark') &&
+    height === second.getBoundingClientRect().height, 'checkmark removal shifted the list or lost focus');
+  selected = 0;
+  change();
+  check(first === byId('item-0') && second === document.activeElement &&
+    first.querySelectorAll('.du-checkmark').length === 1, 'checkmark addition replaced a row');
+  first.click();
+  check(events.length === 1 && events[0].generation === generation &&
+    events[0].index === 0 && events[0].id === 'item-0', 'old row address');
+  disabled = true;
+  change();
+  first.click();
+  byId('item-0').click();
+  check(!first.isConnected && byId('item-0').disabled && events.length === 1, 'stale enabled button');
+  disabled = false;
+  const oldSecond = byId('item-1');
+  swapped = true;
+  change();
+  oldSecond.click();
+  check(events.length === 1 && !oldSecond.isConnected && third === byId('item-2'), 'reordered button');
+  byId('item-0').click();
+  check(events.length === 2 && events[1].generation === generation && events[1].index === 1, 'wrong slot');
+  port.style.display = 'none';
+  change();
+  third.click();
+  check(!list.children.length && events.length === 2, 'hidden list kept a stale control');
+  port.style.removeProperty('display');
+  port.dispatchEvent(new Event('scroll'));
+  byId('item-2').click();
+  check(events.length === 3 && events[2].generation === generation, 'hidden list did not recover');
+  host.destroy();
+}
+
+function checkSimultaneousSlices() {
+  for (const rowsFirst of [true,false]) {
+    let reads = [];
+    let rev = 0;
+    function step(mode) {
+      const generation = ++rev;
+      const rows = {count:inventory.page.total, generation};
+      const title = {kind:'literal',text:'View '+generation};
+      const main = {...inventory.screen, title, row_source:'rows'};
+      if (mode === 'hide') delete main.row_source;
+      const slices = mode === 'onlyRows' ? {rows} : mode === 'remove' ? {main:null,rows}
+        : rowsFirst ? {rows,main} : {main,rows};
+      return JSON.stringify({changed:true,rev,slices,view_model:{}});
+    }
+    const core = createDengCore({
+      deng_snapshot: () => step('show'),
+      deng_dispatch: mode => step(JSON.parse(mode)),
+      deng_rows(key,offset,n,generation) {
+        check(key === 'rows' && generation === rev,'read an old generation');
+        reads.push([generation,get('.du-title').textContent]);
+        const page = structuredClone(inventory.page);
+        page.items = page.items.slice(offset,offset+n);
+        for (const item of page.items) {
+          item.action.event_json.$dengui_row.generation = generation;
+          item.title.text = 'Generation '+generation;
+        }
+        return JSON.stringify({...page,ok:true,offset,generation});
+      },
+    });
+    const host = mountSemantic(get('#app'),core,'main',{onError(e){throw e;}});
+    core.start();
+    core.dispatch('show');
+    core.dispatch('onlyRows');
+    check(byId('part-0').textContent.includes('Generation 3'), 'independent row update');
+    core.dispatch('hide');
+    check(!get('.du-scroll'), 'list still mounted');
+    core.dispatch('show');
+    core.dispatch('remove');
+    check(!host.inspect().ok && !get('.du-scroll'), 'removed page stayed visible');
+    check(JSON.stringify(reads) === JSON.stringify([[1,'View 1'],[2,'View 2'],[3,'View 2'],[5,'View 5']]),
+      'wrong owner or repeated read '+JSON.stringify(reads));
+    host.destroy();
+  }
+}
+
+function checkPagedConfirmation() {
+  const events = [];
+  let notify;
+  const page = structuredClone(inventory.page);
+  const host = mountSemantic(get('#app'), {
+    subscribeSlice(key, cb) {
+      if (key === 'rows') {
+        notify = cb;
+        cb({ count: page.total, generation: page.generation });
+      } else cb(inventory.screen);
+      return () => {};
+    },
+    readRows(key, start, limit, generation) {
+      check(key === 'rows' && generation === page.generation, 'unexpected source');
+      return { ...page, offset: start, items: page.items.slice(start, start + limit) };
+    },
+    dispatch(event) { events.push(event); },
+  }, 'inventory');
+  byId('open').click();
+  check(byId('part-1').disabled, 'disabled inventory row');
+  check(host.command({cmd:'rows'}).items[0].requires_confirmation, 'missing confirmation metadata');
+  const choices = host.command({cmd:'actions',key:'rows',limit:2});
+  check(choices.items.length === 1 && choices.items[0].destructive && choices.items[0].requires_confirmation &&
+    choices.items[0].command.generation === page.generation && !JSON.stringify(choices).includes('event_json'),
+    'only return enabled action references');
+  check(host.command(choices.items[0].command).ok, 'did not accept row command');
+  check(get('.du-confirm').open && document.activeElement.textContent === 'Keep' &&
+    !events.length && !host.command({cmd:'rows'}).ok, 'inventory modal');
+  const pending = host.command({cmd:'actions'});
+  check(pending.items.map(item => item.role).join(',') === 'cancel,confirm' &&
+    !host.command({cmd:'actions',key:'rows'}).ok && document.activeElement.textContent === 'Keep',
+    'action discovery changed focus or exposed background controls');
+  check(host.command(pending.items[0].command).ok && !host.command(pending.items[1].command).ok,
+    'confirmation commands must expire');
+  check(!events.length && !get('.du-confirm').open, 'cancel dispatched');
+  byId('part-0').click();
+  const rev = host.inspect().rev;
+  const stale = get('.du-confirm .du-destructive');
+  page.generation++;
+  for (const item of page.items) item.action.event_json.$dengui_row.generation++;
+  notify({count:page.total,generation:page.generation});
+  check(!get('.du-confirm').open, 'stale inventory dialog');
+  byId('part-0').click();
+  stale.click();
+  check(!host.command({cmd:'confirm',rev}).ok && !events.length, 'stale confirmation dispatched');
+  const now = host.inspect().rev;
+  page.items[0].disabled = true;
+  check(!host.command({cmd:'confirm',rev:now}).ok && !events.length, 'disabled target dispatched');
+  page.items[0].disabled = false;
+  get('.du-confirm .du-destructive').click();
+  check(events.length === 1 && events[0].$dengui_row.generation === 2 &&
+    !host.command({cmd:'confirm',rev:now}).ok, 'confirmation dispatch count');
+  host.destroy();
+}
+try {
+  const width = Number(new URL(location.href).searchParams.get('width'));
+  if (width === 1024) { keyedCases(); checkSharedGrid(); }
+  check(!width || innerWidth === width, 'unexpected viewport width ' + innerWidth);
+  if (width === 360) check(matchMedia('(prefers-reduced-motion: reduce)').matches, 'missing reduced motion');
+  check(document.documentElement.scrollWidth <= innerWidth, 'layout overflows');
+  const columns = () => get('.du-grid').firstElementChild.offsetTop === get('.du-grid').lastElementChild.offsetTop ? 2 : 1;
+  const layout = (font_scale) => journal.command({cmd: 'layout', width: innerWidth, font_scale});
+  check(columns() === layout(1).groups[0].columns, 'browser and headless layout differ');
+  check(columns() === (innerWidth >= 772 ? 2 : 1), 'unexpected card layout ' + innerWidth);
+  const rev = journal.inspect().rev;
+  document.documentElement.style.fontSize = '75%';
+  check(columns() === layout(0.75).groups[0].columns, 'small text changed the minimum width');
+  document.documentElement.style.fontSize = '150%';
+  check(columns() === layout(1.5).groups[0].columns, 'large text differs from headless layout');
+  check(columns() === 1 && document.documentElement.scrollWidth <= innerWidth, 'large text layout');
+  if (innerWidth === 320) {
+    const menu = byId('increment'), parent = menu.parentElement;
+    const box = menu.getBoundingClientRect(), title = parent.firstElementChild.getBoundingClientRect();
+    check(title.bottom <= box.top && box.width >= parent.clientWidth - 33,
+      'large text squeezed a native menu');
+    const options = [...get('.du-segments').children].map(el => el.getBoundingClientRect());
+    check(options[0].bottom <= options[1].top && options[1].bottom <= options[2].top,
+      'large segments wrapped into unequal rows');
+    const metrics = [...get('.du-metrics').children].map(el => el.getBoundingClientRect());
+    check(metrics[0].bottom <= metrics[1].top && metrics[1].bottom <= metrics[2].top,
+      'large metrics did not stack');
+  }
+  document.documentElement.style.fontSize = '';
+  check(rev === journal.inspect().rev, 'reflow dispatched an event');
+  const first = journal.inspect();
+  const goal = journal.command({ cmd: 'control', id: 'goal', option: '30' });
+  check(goal.rev === first.rev && goal.control.selected && !('controls' in goal), 'single control query');
+  check(first.controls.length === 10, 'missing visible controls');
+  core.debug({ cmd: 'trace_start' });
+  const toggle = byId('progress');
+  const headline = get('.du-hero strong'), subtitle = get('.du-hero small');
+  const [goalValue, entriesValue, percentValue] = document.querySelectorAll('.du-metrics dd');
+  const values = [headline,subtitle,entriesValue,percentValue];
+  const atRest = new Map(values.map(el => [el,Number(getComputedStyle(el).opacity)]));
+  byId('show_history').click();
+  check(get('.du-sheet').open && get('.du-empty'), 'empty sheet');
+  check(!layout(1).ok, 'modal exposed root layout');
+  check(!act('log').ok, 'hidden control accepted');
+  byId('first').click();
+  check(!get('.du-sheet').open && core.getViewModel().pages === 10, 'sheet dispatch and dismissal');
+  const motions = get('.du-hero strong').getAnimations();
+  check(headline === get('.du-hero strong') && subtitle === get('.du-hero small'),'heading nodes replaced');
+  check([goalValue,entriesValue,percentValue].every(el => el.isConnected),'metric nodes replaced');
+  check(layout(1).groups[1].sections[0] === 'recent', 'full-width section missing');
+  const recent = get('.du-grid:last-child');
+  check(recent.clientWidth === get('.du-sections').clientWidth && recent.textContent.includes('Entry 1'), 'recent layout');
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const animation = recent.getAnimations()[0];
+    check(animation.effect.getTiming().duration === 180 && animation.effect.getTiming().easing === 'ease-in-out', 'group timing');
+    check(animation.effect.getKeyframes()[0].transform.includes('0.97'), 'group scale');
+    for (const part of [0.25, 0.5, 0.75]) {
+      for (const target of values) checkFrame(target,0,220*part,atRest.get(target));
+      checkFrame(recent,1,180*part);
+    }
+  } else check(!recent.getAnimations().length, 'reduced motion animated a new group');
+  check(motions.length === (matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1), 'motion policy');
+  if (motions.length) check(motions[0].effect.getTiming().duration === 220, 'motion duration');
+  check(!get('.du-metrics dd').getAnimations().length, 'unchanged goal was animated');
+  check(toggle === byId('progress'), 'unrelated DOM node was replaced');
+  check(!journal.command({ cmd: 'activate', id: 'log', rev: first.rev }).ok, 'stale command');
+  byId('last').click();
+  check(!get('.du-hero strong').getAnimations().length, 'rapid change restarted animation');
+  check(values.every(el =>
+    el.isConnected && !el.getAnimations().length && Number(getComputedStyle(el).opacity) === atRest.get(el)
+  ),'interrupted value remained faded');
+  check(document.querySelectorAll('.du-grid').length === 1, 'stale recent group');
+  check(core.getViewModel().pages === 0, 'banner action');
+  toggle.focus();
+  toggle.click();
+  check(document.activeElement === byId('progress'), 'focus lost after replacement');
+  check(!get('.du-metrics') && byId('progress').getAttribute('aria-checked') === 'false', 'toggle state');
+  get('[data-du-option="50"]').click();
+  check(get('[data-du-option="50"]').getAttribute('aria-pressed') === 'true', 'segmented picker');
+  const menu = byId('increment');
+  menu.value = '20';
+  menu.dispatchEvent(new Event('change', { bubbles: true }));
+  check(byId('increment').value === '20', 'menu selection');
+  check(byId('log').textContent.includes('20'), 'stale hero action');
+  check(act('log').ok && core.getViewModel().pages === 20, 'agent action');
+  check(!journal.command({cmd:'rows'}).ok,'closed sheet exposed a page');
+  byId('entries').click();
+  const single = journal.command({cmd:'rows'});
+  check(single.ok && single.total === 1 && single.items.length === 1 &&
+    single.items[0].id === 'entry-1' && single.items[0].value.text === '+20 pages' &&
+    get('.du-sheet-rows button')?.textContent.includes('Entry 1'), 'single-entry history '+JSON.stringify(single));
+  const undoStyle = getComputedStyle(byId('undo')), resetStyle = getComputedStyle(byId('reset'));
+  check(undoStyle.color === getComputedStyle(get('.du-page')).color &&
+    undoStyle.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+    resetStyle.backgroundColor === 'rgba(0, 0, 0, 0)' && resetStyle.color !== undoStyle.color,
+    'styled sheet lost the secondary or destructive button role');
+  byId('reset').click();
+  check(!journal.command({cmd:'rows'}).ok,'confirmation exposed a page');
+  check(get('.du-confirm').open && journal.inspect().controls.length === 0, 'modal isolation');
+  check(document.activeElement.textContent === 'Keep entries', 'initial confirmation focus');
+  const staleAccept = get('.du-confirm .du-destructive');
+  get('.du-confirm').dispatchEvent(new Event('cancel', { cancelable: true }));
+  check(!get('.du-confirm').open && get('.du-sheet').open, 'cancel should restore the sheet');
+  check(core.getViewModel().pages === 20, 'cancel dispatched an event');
+  byId('reset').click();
+  const pending = journal.inspect();
+  staleAccept.click();
+  check(journal.inspect().rev === pending.rev && core.getViewModel().pages === 20, 'detached confirm button');
+  get('.du-confirm .du-destructive').click();
+  check(!journal.command({ cmd: 'confirm', rev: pending.rev }).ok, 'repeated confirmation');
+  check(core.getViewModel().pages === 0 && !get('dialog[open]'), 'confirmed reset');
+  core.debug({ cmd: 'trace_stop' });
+  const replay = core.debug({ cmd: 'trace_replay' });
+  check(replay.verified && replay.compared_final_state && replay.replayed === 7, 'trace mismatch');
+  const panel = document.createElement('div');
+  document.body.append(panel);
+  let update;
+  let rejected = 0;
+  const other = mountSemantic(panel, {
+    subscribeSlice(_, cb) { update = cb; return () => {}; },
+    dispatch() { throw new Error('unexpected dispatch'); },
+  }, 'fixture', { resolveText: (key, args) => key + args.n, onError: () => { rejected++; } });
+  const fixture = structuredClone(core.getSlices().journal);
+  fixture.title = { kind: 'key', key: 'title', args: { n: '<b>1</b>' } };
+  fixture.sections[0].items[0].hero.primary_action.disabled = true;
+  update(fixture);
+  check(panel.querySelector('h1').textContent === 'title<b>1</b>' && !panel.querySelector('b'), 'literal text safety');
+  const copy = panel.querySelector('.du-hero strong');
+  const changed = structuredClone(fixture);
+  changed.sections[0].items[0].hero.subtitle.text = 'New subtitle';
+  update(changed);
+  const sub = panel.querySelector('.du-hero small');
+  const subMotion = sub.getAnimations()[0];
+  check(!copy.getAnimations().length, 'subtitle change animated the headline');
+  const next = structuredClone(changed);
+  next.sections[0].items[0].hero.title.text = 'New title';
+  update(next);
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    check(copy.getAnimations().length === 1 && subMotion && sub.getAnimations()[0] === subMotion,
+      'one value suppressed or restarted another value');
+  }
+  const instant = structuredClone(next);
+  instant.layout[0].motion.ms = 0;
+  update(instant);
+  check(!sub.getAnimations().length && !copy.getAnimations().length, 'disabled motion stayed active');
+  check(panel.querySelector('[data-du-id="log"]').disabled, 'disabled flag');
+  check(!other.command({ cmd: 'activate', id: 'log', rev: other.inspect().rev }).ok, 'disabled agent action');
+  update(null);
+  const linear = structuredClone(fixture);
+  linear.layout[0].motion = { ms:200, curve:'Linear', fade:false, rise:-12, scale:120 };
+  update(linear);
+  const captions = panel.querySelector('.du-hero small');
+  const base = Number(getComputedStyle(captions).opacity);
+  const linearChange = structuredClone(linear);
+  linearChange.sections[0].items[0].hero.subtitle.text = 'Linear';
+  update(linearChange);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    check(!captions.getAnimations().length,'reduced motion applied a transform');
+  } else {
+    for (const ms of [50,100,150]) checkFrame(captions,0,ms,base,other);
+  }
+  update({ ...fixture, sections: [...fixture.sections, fixture.sections[0]] });
+  check(rejected === 1 && !other.inspect().ok && panel.firstChild.hidden, 'invalid update retained active controls');
+  update(fixture);
+  const before = other.inspect().rev;
+  panel.querySelector('[data-du-id="show_history"]').click();
+  check(panel.querySelector('.du-sheet').open, 'expected sheet before removal');
+  update(null);
+  check(!other.inspect().ok, 'slice removal');
+  update(fixture);
+  check(!other.inspect().sheet && other.inspect().rev > before, 'slice restored stale sheet or revision');
+  update(null);
+  update({ ...fixture, style: undefined, layout: undefined });
+  check(!panel.firstChild.hidden && !panel.firstChild.classList.contains('du-styled'), 'style leaked to plain screen');
+  update({ ...fixture, style: { ...fixture.style, motion_ms: -1 } });
+  check(rejected === 2 && panel.firstChild.hidden, 'bad motion duration was accepted');
+  const sections = Array.from({ length: 5 }, (_, i) => ({
+    id: 'card-' + i, header: { kind: 'literal', text: 'Card ' + i }, items: [{ kind: 'divider' }],
+  }));
+  const grid = { ...fixture.layout[0], count: sections.length, min_column: 240, columns: 3 };
+  update({ ...fixture, sections, layout: [grid] });
+  const cards = [...panel.querySelectorAll('.du-grid > section')];
+  const tracks = other.command({ cmd: 'layout', width: innerWidth }).groups[0].columns;
+  check(cards.length === 5 && cards.filter(c => c.offsetTop === cards[0].offsetTop).length === tracks, 'three-column layout');
+  check(cards[4].offsetWidth === cards[0].offsetWidth, 'last row changed width');
+  update({ ...fixture, sections, layout: [{ ...grid, count: 4 }] });
+  check(rejected === 3 && panel.firstChild.hidden, 'partial layout installed');
+  other.destroy();
+  const originalRead = core.readRows;
+  let requested = 0;
+  core.readRows = (key,start,n,generation) => {
+    requested += n;
+    return originalRead(key,start,n,generation);
+  };
+  byId('entries').click();
+  byId('example').click();
+  check(journal.inspect().row_source === 'entries', 'missing agent row source');
+  const port = get('.du-sheet-rows');
+  check(port && port.clientHeight > 0 && port.textContent.includes('Entry 3000'), 'sample history missing');
+  check(requested > 0 && requested <= 24, 'unbounded first read '+requested);
+  const initialRead = requested;
+  const beforeRead = core.getRev(), generation = core.getSlices().entries.generation;
+  const page = journal.command({cmd:'rows',offset:2998,limit:10});
+  check(page.ok && page.total === 3000 && page.generation === generation &&
+    page.row_source === 'entries' && page.next_offset === null &&
+    page.items[0].index === 2998 && page.items[0].id === 'entry-2' &&
+    page.items[1].id === 'entry-1' && !JSON.stringify(page).includes('event_json'),
+    'agent page metadata '+JSON.stringify(page));
+  check(page.rev === journal.inspect().rev && port.scrollTop === 0 &&
+    !port.querySelector('[aria-posinset="3000"]'), 'page query mutated view');
+  const afterPageRead = requested;
+  for (const bad of [{key:'other'}, {offset:-1}, {limit:101}, {generation:0}, {rev:page.rev-1}]) {
+    check(!journal.command({cmd:'rows',...bad}).ok,'invalid read accepted');
+  }
+  check(afterPageRead === requested, 'invalid commands reached the row source');
+  port.scrollTop = port.scrollHeight;
+  port.dispatchEvent(new Event('scroll'));
+  check(port.querySelector('[aria-posinset="3000"]')?.textContent.includes('Entry 1'), 'oldest item '+JSON.stringify([port.scrollTop,port.scrollHeight,port.clientHeight,requested,port.textContent.slice(-110)]));
+  check(requested - afterPageRead <= 24 && core.getRev() === beforeRead, 'expensive seek or revision changed');
+  const oldest = port.querySelector('[aria-posinset="3000"] button');
+  const address = {key:'entries',generation,index:2999};
+  const lookup = journal.command({cmd:'row_control',...address});
+  check(lookup.control?.id === 'entry-1' && !lookup.event_json && core.getRev() === beforeRead,'row lookup');
+  const staleAction = {cmd:'activate_row',id:'entry-1',rev:lookup.rev,...address};
+  check(!journal.command({...staleAction,id:'entry-2'}).ok,'accepted wrong row');
+  oldest.focus({preventScroll:true});
+  oldest.click();
+  const current = port.querySelector('[aria-posinset="3000"] button');
+  check(core.getViewModel().bookmark === 1 && current?.dataset.tone === 'accent','bookmark did not update '+
+    JSON.stringify([core.getViewModel(),current?.dataset.tone,port.scrollTop,port.scrollHeight,journal.command({cmd:'state'})]));
+  check(current === document.activeElement && port.scrollHeight-port.scrollTop-port.clientHeight <= 1,'lost focus or bottom pin');
+  check(!journal.command({cmd:'rows',generation}).ok, 'stale page query accepted');
+  const markedPage = journal.command({cmd:'rows',offset:2999});
+  check(markedPage.items[0].accessory.kind === 'checkmark', 'page omitted bookmark state');
+  oldest.click();
+  check(!journal.command(staleAction).ok && core.getViewModel().bookmark === 1,'accepted detached or stale action');
+  const fresh = {key:'entries',generation:core.getSlices().entries.generation,index:0};
+  const head = journal.command({cmd:'row_control',...fresh});
+  check(head.control?.id === 'entry-3000' && !port.querySelector('[aria-posinset="1"]'),'offscreen lookup');
+  const activate = {cmd:'activate_row',...fresh,id:head.control.id,rev:head.rev};
+  check(journal.command(activate).ok && core.getViewModel().bookmark === 3000,'offscreen agent activation');
+  check(!journal.command(activate).ok,'row activation replayed');
+  byId('reset').click();
+  const pendingRow = journal.inspect();
+  check(!pendingRow.row_source && !journal.command({...activate,rev:pendingRow.rev,generation:core.getSlices().entries.generation}).ok,
+    'modal exposed row');
+  check(journal.command({cmd:'cancel',rev:pendingRow.rev}).ok,'cancel row modal');
+  byId('undo').click();
+  check(port.textContent.includes('Entry 2999') && !port.textContent.includes('Entry 3000'), 'undo used stale history');
+  check(core.getViewModel().bookmark == null, 'undo retained bookmark for removed entry');
+  check(!core.debug({cmd:'slice_page',key:'entries',generation}).ok, 'stale rows accepted');
+  get('.du-sheet').dispatchEvent(new Event('cancel', {cancelable:true}));
+  const reads = requested;
+  byId('log').click();
+  check(!port.isConnected && requested === reads, 'closed sheet still subscribed');
+  core.readRows = originalRead;
+  journal.destroy();
+  check(!journal.inspect().ok && !get('.du-screen'), 'unmount');
+  checkTextField();
+  checkProgress();
+  checkGraphic();
+  checkPageSource();
+  checkRowUpdates();
+  checkSimultaneousSlices();
+  checkModelSheet();
+  checkSplitDetail();
+  checkPagedConfirmation();
+  checkRowTransitions();
+  document.body.textContent = 'First history read requested '+initialRead+' rows';
+  document.documentElement.dataset.result = 'pass';
+} catch (error) {
+  document.body.textContent = error.stack;
+  document.documentElement.dataset.result = 'fail';
+}
+</script>
+</html>

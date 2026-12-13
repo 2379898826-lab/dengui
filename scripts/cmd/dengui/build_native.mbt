@@ -151,15 +151,13 @@ async fn collect_files_with_suffix(
 }
 
 ///|
-async fn find_android_ndk() -> String {
-  match @env.get_env_var("ANDROID_NDK_HOME") {
-    Some(p) if p != "" && @fs.exists(p) => return p
-    _ => ()
-  }
+fn android_sdk_candidates() -> Array[String] {
   let sdk_candidates : Array[String] = []
-  match @env.get_env_var("ANDROID_HOME") {
-    Some(p) if p != "" => sdk_candidates.push(p)
-    _ => ()
+  for key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+    match @env.get_env_var(key) {
+      Some(p) if p != "" => sdk_candidates.push(p)
+      _ => ()
+    }
   }
   match @env.get_env_var("HOME") {
     Some(home) => {
@@ -168,7 +166,16 @@ async fn find_android_ndk() -> String {
     }
     None => ()
   }
-  for sdk in sdk_candidates {
+  sdk_candidates
+}
+
+///|
+async fn find_android_ndk() -> String {
+  match @env.get_env_var("ANDROID_NDK_HOME") {
+    Some(p) if p != "" && @fs.exists(p) => return p
+    _ => ()
+  }
+  for sdk in android_sdk_candidates() {
     let preferred = @lib.join_path(sdk, "ndk/27.2.12479018")
     if @fs.exists(preferred) {
       return preferred
@@ -235,7 +242,6 @@ async fn build_ios_slice(
   @fs.remove(build_root, recursive=true, allow_missing=true)
   @fs.mkdir(build_root, recursive=true, allow_existing=true)
 
-  println("== moon build (iOS \{sdk_kind}: \{entry_rel}) ==")
   let log_text = run_cmd_checked(
     "moon",
     [
@@ -258,7 +264,6 @@ async fn build_ios_slice(
   let link_objs = collect_files_with_suffix(link_dir, ".o")
   require(link_objs.length() > 0, "link object not found at \{link_dir}")
 
-  println("== compiling moonbit runtime (iOS \{sdk_kind}) ==")
   let rtsrc = @lib.join_path(moon_home, "lib/runtime")
   let rt_include = @lib.join_path(moon_home, "include")
   let rtstubs = @lib.join_path(dengui_dir, "hosts/ios/rtstubs")
@@ -362,6 +367,43 @@ async fn run_build_xcframework(
       out_raw
     },
   )
+  let kinds = if include_device {
+    ["simulator", "device"]
+  } else {
+    ["simulator"]
+  }
+  let libs = ios_archives(core_dir, entry_rel, dengui_dir, kinds)
+  let headers_dir = @lib.join_path(core_dir, "_build/dengui-ios-xcf-headers")
+  @fs.remove(headers_dir, recursive=true, allow_missing=true)
+  @fs.mkdir(headers_dir, recursive=true, allow_existing=true)
+  let bridge_h = @fs.read_text(
+    @lib.join_path(dengui_dir, "hosts/apple/bridge.h"),
+  )
+  @fs.write_text(@lib.join_path(headers_dir, "bridge.h"), bridge_h)
+  @fs.write_text(
+    @lib.join_path(headers_dir, "module.modulemap"),
+    "module DenguiCore {\n  header \"bridge.h\"\n  export *\n}\n",
+  )
+  let xcf_args : Array[String] = ["-create-xcframework"]
+  for lib in libs {
+    xcf_args.append(["-library", lib, "-headers", headers_dir])
+  }
+  @fs.mkdir(out_dir, recursive=true, allow_existing=true)
+  let xcf_out = @lib.join_path(out_dir, "DenguiCore.xcframework")
+  @fs.remove(xcf_out, recursive=true, allow_missing=true)
+  xcf_args.push("-output")
+  xcf_args.push(xcf_out)
+  ignore(run_cmd_checked("xcodebuild", xcf_args, core_dir))
+  println("built: \{xcf_out}")
+}
+
+///|
+async fn ios_archives(
+  core_dir : String,
+  entry_rel : String,
+  dengui_dir : String,
+  kinds : Array[String],
+) -> Array[String] {
   let home = match @env.get_env_var("HOME") {
     Some(h) if h != "" => h
     _ => fail("HOME environment variable is required")
@@ -397,7 +439,7 @@ async fn run_build_xcframework(
     Some(r) => r
     None => fail("failed to compute relative entry path")
   }
-  @fs.mkdir(generated_entry_dir, recursive=true, allow_existing=true)
+  @fs.mkdir(generated_entry_dir)
   defer @fs.remove(generated_entry_dir, recursive=true, allow_missing=true)
 
   for name in mbt_files {
@@ -405,43 +447,16 @@ async fn run_build_xcframework(
     @fs.write_text(@lib.join_path(generated_entry_dir, name), src_text)
   }
 
-  let headers_dir = @lib.join_path(core_dir, "_build/dengui-ios-xcf-headers")
-  @fs.remove(headers_dir, recursive=true, allow_missing=true)
-  @fs.mkdir(headers_dir, recursive=true, allow_existing=true)
-  let bridge_h = @fs.read_text(
-    @lib.join_path(dengui_dir, "hosts/apple/bridge.h"),
-  )
-  @fs.write_text(@lib.join_path(headers_dir, "bridge.h"), bridge_h)
-  @fs.write_text(
-    @lib.join_path(headers_dir, "module.modulemap"),
-    "module DenguiCore {\n  header \"bridge.h\"\n  export *\n}\n",
-  )
-
-  let sim_lib = build_ios_slice(
-    "simulator", core_dir, entry_rel, generated_entry_dir, generated_entry_rel, imports,
-    mbt_files, dengui_dir, moon_home,
-  )
-  let xcf_args : Array[String] = [
-    "-create-xcframework", "-library", sim_lib, "-headers", headers_dir,
-  ]
-  if include_device {
-    let dev_lib = build_ios_slice(
-      "device", core_dir, entry_rel, generated_entry_dir, generated_entry_rel, imports,
-      mbt_files, dengui_dir, moon_home,
+  let libs = []
+  for kind in kinds {
+    libs.push(
+      build_ios_slice(
+        kind, core_dir, entry_rel, generated_entry_dir, generated_entry_rel, imports,
+        mbt_files, dengui_dir, moon_home,
+      ),
     )
-    xcf_args.push("-library")
-    xcf_args.push(dev_lib)
-    xcf_args.push("-headers")
-    xcf_args.push(headers_dir)
   }
-
-  @fs.mkdir(out_dir, recursive=true, allow_existing=true)
-  let xcf_out = @lib.join_path(out_dir, "DenguiCore.xcframework")
-  @fs.remove(xcf_out, recursive=true, allow_missing=true)
-  xcf_args.push("-output")
-  xcf_args.push(xcf_out)
-  ignore(run_cmd_checked("xcodebuild", xcf_args, core_dir))
-  println("built: \{xcf_out}")
+  libs
 }
 
 ///|
@@ -466,21 +481,55 @@ async fn run_build_android_ndk(
       out_raw
     },
   )
+  android_libraries(
+    core_dir,
+    entry_rel,
+    dengui_dir,
+    out_dir,
+    android_abis(matches),
+    flag_set(matches, "release"),
+    verbose=true,
+  )
+}
+
+///|
+fn android_abis(matches : @argparse.Matches) -> Array[String] raise {
   let abi_opt = opt_value(matches, "abi")
-  let abi_raw = if abi_opt != "" {
-    abi_opt
-  } else {
+  let raw = if abi_opt == "" {
     @env.get_env_var("ABI").unwrap_or("arm64-v8a")
+  } else {
+    abi_opt
   }
-  let release_mode = flag_set(matches, "release")
+  let abis = @lib.parse_abi_list(raw)
+  for abi in abis {
+    require(
+      @lib.android_abi_triple(abi) is Some(_),
+      "unsupported Android ABI '\{abi}' (use arm64-v8a|x86_64|armeabi-v7a)",
+    )
+  }
+  abis
+}
+
+///|
+async fn android_libraries(
+  core_dir : String,
+  entry_rel : String,
+  dengui_dir : String,
+  out_dir : String,
+  abis : Array[String],
+  release_mode : Bool,
+  symbols? : String,
+  verbose~ : Bool = false,
+) -> Unit {
   let api = "28"
   let ndk = find_android_ndk()
   let host_tag = find_ndk_host_tag(ndk)
   let toolchain = @lib.join_path(ndk, "toolchains/llvm/prebuilt/" + host_tag)
   let ar_bin = @lib.join_path(toolchain, "bin/llvm-ar")
   let jni_c = @lib.join_path(dengui_dir, "hosts/android/jni/deng_jni_bridge.c")
+  let flags = @lib.join_path(dengui_dir, "hosts/android/jni/clang-link.flags")
 
-  for abi in @lib.parse_abi_list(abi_raw) {
+  for abi in abis {
     let triple = match @lib.android_abi_triple(abi) {
       Some(t) => t
       None =>
@@ -503,7 +552,9 @@ async fn run_build_android_ndk(
     @fs.write_text(ccwrap, ccwrap_text)
     @fs.chmod(ccwrap, 0o755)
 
-    println("== moon build (android \{abi}: \{entry_rel}) ==")
+    if verbose {
+      println("== moon build (android \{abi}: \{entry_rel}) ==")
+    }
     let moon_args : Array[String] = [
       "build", "-q", "--target", "native", "--target-dir", moon_target, "--output-json",
     ]
@@ -572,8 +623,24 @@ async fn run_build_android_ndk(
     let abi_out = @lib.join_path(out_dir, abi)
     @fs.mkdir(abi_out, recursive=true, allow_existing=true)
     let so_path = @lib.join_path(abi_out, "libdeng_core.so")
-    println("== linking \{so_path} ==")
-    let link_args : Array[String] = ["-shared", "-O2", "-o", so_path, jni_obj]
+    if verbose {
+      println("== linking \{so_path} ==")
+    }
+    let linked = match symbols {
+      None => so_path
+      Some(dir) => {
+        @fs.mkdir(dir + "/" + abi, recursive=true, allow_existing=true)
+        dir + "/" + abi + "/libdeng_core.so"
+      }
+    }
+    let link_args : Array[String] = [
+      "-shared",
+      "-O2",
+      "@" + flags,
+      "-o",
+      linked,
+      jni_obj,
+    ]
     for obj in link_objs {
       link_args.push(obj)
     }
@@ -587,6 +654,26 @@ async fn run_build_android_ndk(
     link_args.push("-ldl")
     link_args.push("-lm")
     ignore(run_cmd_checked(clang, link_args, core_dir))
-    println("built: \{so_path}")
+    if symbols is Some(_) {
+      ignore(
+        run_cmd_checked(
+          toolchain + "/bin/llvm-strip",
+          ["--strip-unneeded", "-o", so_path, linked],
+          core_dir,
+        ),
+      )
+    }
+    let headers = run_cmd_checked(
+      toolchain + "/bin/llvm-readelf",
+      ["-lW", so_path],
+      core_dir,
+    )
+    require(
+      android_loads_aligned(headers),
+      "ELF load alignment below 16 KiB in " + so_path,
+    )
+    if verbose {
+      println("built: \{so_path}")
+    }
   }
 }

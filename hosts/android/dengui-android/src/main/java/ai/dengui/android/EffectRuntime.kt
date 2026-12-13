@@ -13,6 +13,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -30,6 +32,42 @@ import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 
 typealias EffectHandler = suspend (JSONObject) -> JSONObject
+
+// Queue on the calling thread before switching to IO. A subsequent read must
+// observe an earlier write even when both arrived in a single core step.
+internal class StorageEffects(
+  private val read: (String) -> String?,
+  private val commit: (String, String?) -> Boolean,
+) {
+  private val queue = Mutex()
+
+  suspend fun get(payload: JSONObject): JSONObject {
+    val key = payload.optString("key", "")
+    if (key.isEmpty()) return failure("missing key")
+    val value = queue.withLock { withContext(Dispatchers.IO) { read(key) } }
+    return JSONObject().put("ok", true)
+      .put("found", value != null).put("value", value ?: JSONObject.NULL)
+  }
+
+  suspend fun set(payload: JSONObject): JSONObject {
+    val key = payload.optString("key", "")
+    if (key.isEmpty() || !payload.has("value")) return failure("missing key or value")
+    return write(key, payload.optString("value", ""))
+  }
+
+  suspend fun remove(payload: JSONObject): JSONObject {
+    val key = payload.optString("key", "")
+    if (key.isEmpty()) return failure("missing key")
+    return write(key, null)
+  }
+
+  private suspend fun write(key: String, value: String?): JSONObject {
+    val saved = queue.withLock { withContext(Dispatchers.IO) { commit(key, value) } }
+    return if (saved) JSONObject().put("ok", true) else failure("storage commit failed")
+  }
+
+  private fun failure(message: String) = JSONObject().put("ok", false).put("error", message)
+}
 
 interface CookieStore {
   fun loadAll(): List<String>
@@ -260,15 +298,19 @@ class EffectRuntime(
   httpClient: OkHttpClient? = null,
   cookiePrefs: SharedPreferences? = null,
 ) {
-  private val appContext = context.applicationContext ?: context
-  private val prefs = appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-  private val resolvedCookiePrefs = cookiePrefs
-    ?: appContext.getSharedPreferences("${prefsName}_cookies", Context.MODE_PRIVATE)
-  val cookieJar: PersistentCookieJar = PersistentCookieJar(resolvedCookiePrefs)
-  val httpClient: OkHttpClient = httpClient ?: OkHttpClient.Builder()
-    .cookieJar(cookieJar)
-    .build()
-  private val dbFile = appContext.getDatabasePath(dbName)
+  internal val appContext: Context = context.applicationContext ?: context
+  // The UI can start without storage or networking. Default lazy is
+  // synchronized because several effects can arrive on IO workers at once.
+  private val prefs by lazy { appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE) }
+  val cookieJar: PersistentCookieJar by lazy {
+    val store = cookiePrefs
+      ?: appContext.getSharedPreferences("${prefsName}_cookies", Context.MODE_PRIVATE)
+    PersistentCookieJar(store)
+  }
+  val httpClient: OkHttpClient by lazy {
+    httpClient ?: OkHttpClient.Builder().cookieJar(cookieJar).build()
+  }
+  private val dbFile by lazy { appContext.getDatabasePath(dbName) }
   private var db: SQLiteDatabase? = null
   private val dbLock = Any()
   private val handlers = ConcurrentHashMap<String, EffectHandler>()
@@ -324,36 +366,17 @@ class EffectRuntime(
   }
 
   private fun registerBuiltins() {
-    register("storage.get") { payload ->
-      val key = payload.optString("key", "")
-      if (key.isEmpty()) {
-        return@register JSONObject().put("ok", false).put("error", "missing key")
-      }
-      val value = prefs.getString(key, null)
-      if (value == null) {
-        JSONObject().put("ok", true).put("found", false).put("value", JSONObject.NULL)
-      } else {
-        JSONObject().put("ok", true).put("found", true).put("value", value)
-      }
-    }
-
-    register("storage.set") { payload ->
-      val key = payload.optString("key", "")
-      if (key.isEmpty() || !payload.has("value")) {
-        return@register JSONObject().put("ok", false).put("error", "missing key or value")
-      }
-      prefs.edit().putString(key, payload.optString("value", "")).commit()
-      JSONObject().put("ok", true)
-    }
-
-    register("storage.remove") { payload ->
-      val key = payload.optString("key", "")
-      if (key.isEmpty()) {
-        return@register JSONObject().put("ok", false).put("error", "missing key")
-      }
-      prefs.edit().remove(key).commit()
-      JSONObject().put("ok", true)
-    }
+    val storage = StorageEffects(
+      read = { key -> prefs.getString(key, null) },
+      commit = { key, value ->
+        val editor = prefs.edit()
+        if (value == null) editor.remove(key) else editor.putString(key, value)
+        editor.commit()
+      },
+    )
+    register("storage.get", storage::get)
+    register("storage.set", storage::set)
+    register("storage.remove", storage::remove)
 
     register("timer.after") { payload ->
       val ms = payload.optLong("ms", 0L).coerceAtLeast(0L)

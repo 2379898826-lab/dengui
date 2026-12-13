@@ -23,6 +23,8 @@ pub fn chat_view_slices(ChatRealtimeModel, @core.Environment) -> Map[String, @js
 
 pub fn register() -> Unit
 
+pub fn runtime() -> @core.Core[ChatRealtimeModel, ChatRealtimeEvent]
+
 pub fn spec() -> @core.AppSpec[ChatRealtimeModel, ChatRealtimeEvent]
 
 // Errors

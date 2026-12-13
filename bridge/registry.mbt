@@ -9,18 +9,24 @@ priv struct Binding {
   resolve : (Int32, String) -> String
   set_env : (String) -> String
   debug : (String) -> String
+  read_rows : (String, Int32, Int32, Int32) -> Json
 }
 
 ///|
 let current : Ref[Binding?] = { val: None, }
 
 ///|
-fn unregistered_json() -> String {
+fn unregistered() -> Json {
   Json::object({
     "version": Json::number(2.0),
     "ok": Json::boolean(false),
     "error": Json::string("no dengui app registered"),
-  }).stringify()
+  })
+}
+
+///|
+fn unregistered_json() -> String {
+  unregistered().stringify()
 }
 
 ///|
@@ -30,26 +36,55 @@ pub fn[Model, Event] register(
   spec : @core.AppSpec[Model, Event],
 ) -> @core.Core[Model, Event] {
   let core = @core.Core::new(spec)
+  register_core(core)
+  core
+}
+
+///|
+/// Bind a fresh runtime before its first snapshot. For example, call
+/// `@bridge.register_core(@core.Core::with_slices(spec, selectors))`
+/// to use dependency-tracked projections through the same six exports.
+pub fn[Model, Event] register_core(core : @core.Core[Model, Event]) -> Unit {
   current.val = Some({
-    snapshot: fn() { core.snapshot().to_json_string() },
-    dispatch: fn(event_json) {
-      match core.dispatch_json(event_json) {
-        Ok(step) => step.to_json_string()
-        Err(msg) =>
-          Json::object({
-            "version": Json::number(2.0),
-            "ok": Json::boolean(false),
-            "error": Json::string(msg),
-          }).stringify()
+    snapshot: () => core.host_step(Snapshot),
+    dispatch: input => core.host_step(Dispatch(input)),
+    resolve: (id, result) => core.host_step(Resolve(id, result)),
+    set_env: env => core.host_step(SetEnvironment(env)),
+    debug: fn(command_json) { core.debug_command(command_json) },
+    read_rows: fn(key, offset, limit, generation) {
+      match core.read_rows(key, offset~, limit~, generation~) {
+        Ok(page) => page.to_json_value()
+        Err(message) => Json::object({ "ok": false, "error": Json(message) })
       }
     },
-    resolve: fn(effect_id, result_json) {
-      core.resolve(effect_id, result_json).to_json_string()
-    },
-    set_env: fn(env_json) { core.set_env_json(env_json).to_json_string() },
-    debug: fn(command_json) { core.debug_command(command_json) },
   })
-  core
+}
+
+///|
+/// Optional host binding for on-demand slices. Copy the generation from the
+/// current descriptor, for example `@bridge.read_rows("feed", 0, 10, 1)`.
+pub fn read_rows(
+  key : String,
+  offset : Int32,
+  limit : Int32,
+  generation : Int32,
+) -> String {
+  read_rows_value(key, offset, limit, generation).stringify()
+}
+
+///|
+/// Same validated page for in-process renderers. Treat the result as
+/// immutable. Copy it at the boundary to another runtime.
+pub fn read_rows_value(
+  key : String,
+  offset : Int32,
+  limit : Int32,
+  generation : Int32,
+) -> Json {
+  match current.val {
+    Some(b) => (b.read_rows)(key, offset, limit, generation)
+    None => unregistered()
+  }
 }
 
 ///|

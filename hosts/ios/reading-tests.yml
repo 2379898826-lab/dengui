@@ -1,0 +1,56 @@
+name: ReadingTests
+options:
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: "5.0"
+    ONLY_ACTIVE_ARCH: YES
+targets:
+  Reading:
+    type: application
+    platform: iOS
+    sources:
+      - ../../hosts/apple/Examples/ReadingApp.swift
+      - ../../hosts/ios/InventoryTestView.swift
+      - path: ../../ui/rows/__snapshot__/inventory.json
+        buildPhase: resources
+      - ../../hosts/apple/Capture.swift
+      - ../../hosts/apple/DebugServer.swift
+      - ../../hosts/apple/SQLiteStore.swift
+      - ../../hosts/apple/SubscriptionRuntime.swift
+      - ../../hosts/apple/EffectRuntime.swift
+      - ../../hosts/apple/HostPlugins.swift
+      - ../../hosts/apple/DengCore.swift
+      - ../../hosts/apple/DengSemanticUI.swift
+      - ../../hosts/apple/DengGraphic.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.moonbit.dengui.reading.uitest
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DENGUI_READING_UI_TEST"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        SWIFT_OBJC_BRIDGING_HEADER: $(SRCROOT)/../../hosts/apple/bridge.h
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/../../dist/ios-reading/DenguiCore.xcframework/ios-arm64-simulator
+        OTHER_LDFLAGS: "-ldengui_core -lsqlite3"
+  ReadingUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - ../../hosts/ios/ReadingUITests.swift
+    dependencies:
+      - target: Reading
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.moonbit.dengui.reading.tests
+        TEST_TARGET_NAME: Reading
+schemes:
+  Reading:
+    build:
+      targets:
+        Reading: all
+        ReadingUITests: [test]
+    test:
+      targets:
+        - ReadingUITests

@@ -1,0 +1,38 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "dengui/ui/driver/fixtures/storage"
+
+import {
+  "dengui/core",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn runtime() -> @core.Core[@core.Stored[Editor, Draft], @core.StoredEvent[Event]]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @json.FromJson, @json.ToJson)
+pub struct Draft {
+  title : String
+  body : String
+}
+
+#derive(Eq)
+pub struct Editor {
+  draft : Draft
+  preview : Bool
+}
+
+#derive(@json.FromJson, @json.ToJson)
+pub(all) enum Event {
+  Rename(String)
+  Edit(String)
+  Preview
+  TryAgain
+  Reset
+}
+
+// Type aliases
+
+// Traits

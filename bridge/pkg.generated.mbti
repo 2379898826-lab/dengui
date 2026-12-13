@@ -3,6 +3,7 @@ package "dengui/bridge"
 
 import {
   "dengui/core",
+  "moonbitlang/core/json",
 }
 
 // Values
@@ -10,7 +11,13 @@ pub fn debug(String) -> String
 
 pub fn dispatch(String) -> String
 
+pub fn read_rows(String, Int32, Int32, Int32) -> String
+
+pub fn read_rows_value(String, Int32, Int32, Int32) -> @json.Json
+
 pub fn[Model, Event] register(@core.AppSpec[Model, Event]) -> @core.Core[Model, Event]
+
+pub fn[Model, Event] register_core(@core.Core[Model, Event]) -> Unit
 
 pub fn resolve(Int32, String) -> String
 

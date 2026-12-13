@@ -239,6 +239,14 @@ pub fn UiIcon::to_wire(self : UiIcon) -> String {
     Warning => "warning"
     Shield => "shield"
     Clock => "clock"
+    Home => "home"
+    Bookmark => "bookmark"
+    Settings => "settings"
+    Heart => "heart"
+    Plus => "plus"
+    Trash => "trash"
+    Calendar => "calendar"
+    Mail => "mail"
   }
 }
 
@@ -259,6 +267,14 @@ pub fn UiIcon::from_wire(s : String) -> UiIcon? {
     "warning" => Some(Warning)
     "shield" => Some(Shield)
     "clock" => Some(Clock)
+    "home" => Some(Home)
+    "bookmark" => Some(Bookmark)
+    "settings" => Some(Settings)
+    "heart" => Some(Heart)
+    "plus" => Some(Plus)
+    "trash" => Some(Trash)
+    "calendar" => Some(Calendar)
+    "mail" => Some(Mail)
     _ => None
   }
 }

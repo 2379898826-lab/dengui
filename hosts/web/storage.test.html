@@ -1,0 +1,105 @@
+<!-- Injected only by the offline integration test, in a disposable browser profile. -->
+<script type="module" data-storage-test>
+const root = document.documentElement;
+const key = 'dengui.fixture.draft';
+const byId = (id, doc = document) => doc.querySelector('[data-du-id="' + id + '"]');
+const phase = (doc = document) => doc.querySelector('h1.du-title')?.textContent;
+const check = (ok, reason) => { if (!ok) throw Error(reason); };
+const edit = (el, value, composing = false) => {
+  el.value = value;
+  el.dispatchEvent(new InputEvent('input', {bubbles:true, isComposing:composing}));
+};
+// Flush a bounded number of promises. Storage handlers run on the microtask
+// queue, so no wall-clock delay is required.
+async function until(predicate, reason) {
+  for (let i = 0; i < 100; ++i) {
+    if (predicate()) return;
+    await Promise.resolve();
+  }
+  throw Error(reason);
+}
+// Create an independent JS realm and compiled runtime sharing the same origin.
+// The new mount has no access to the old app model or the old live elements.
+async function restart() {
+  const html = document.cloneNode(true);
+  html.querySelector('script[data-storage-test]').remove();
+  html.querySelectorAll('iframe').forEach(item => item.remove());
+  html.querySelector('main').replaceChildren();
+  const frame = document.createElement('iframe');
+  frame.width = 390;
+  frame.height = 780;
+  const load = new Promise(resolve => frame.onload = resolve);
+  frame.srcdoc = '<!doctype html>' + html.documentElement.outerHTML;
+  document.body.appendChild(frame);
+  await load;
+  return frame.contentDocument;
+}
+const originalSet = Storage.prototype.setItem;
+try {
+  await until(() => phase() === 'Ready', 'initial restore');
+  check(localStorage.getItem(key) == null, 'no default write');
+  let writes = 0;
+  let failWrite = false;
+  Storage.prototype.setItem = function(name, value) {
+    if (name === key) {
+      ++writes;
+      if (failWrite) throw new DOMException('full', 'QuotaExceededError');
+    }
+    return originalSet.call(this, name, value);
+  };
+  const title = byId('title');
+  const notes = byId('body');
+  title.focus();
+  title.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+  edit(title, 'chun', true);
+  check(phase() === 'Ready' && writes === 0, 'composition was saved early');
+  title.value = '春日';
+  title.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
+  notes.focus();
+  for (const line of ['风', '风和', '风和月\n🌙']) edit(notes, line);
+  notes.setSelectionRange(1, 2);
+  await until(() => phase() === 'Ready' && writes >= 2, 'save did not settle');
+  check(writes === 2, 'intermediate values were written');
+  check(notes === byId('body') && document.activeElement === notes &&
+    notes.selectionStart === 1 && notes.selectionEnd === 2, 'lost selection on acknowledgement');
+  const first = JSON.parse(localStorage.getItem(key));
+  check(first.version === 1 && first.data.title === '春日' &&
+    first.data.body === '风和月\n🌙' && !('preview' in first.data), 'incorrect snapshot');
+  failWrite = true;
+  edit(notes, 'not yet saved');
+  await until(() => phase() === 'Save failed', 'quota failure not shown');
+  edit(notes, 'newest\n🌙');
+  check(writes === 3 && JSON.parse(localStorage.getItem(key)).data.body === first.data.body,
+    'failed write changed committed data');
+  failWrite = false;
+  byId('retry').click();
+  await until(() => phase() === 'Ready', 'retry did not settle');
+  check(writes === 4 && JSON.parse(localStorage.getItem(key)).data.body === notes.value,
+    'retry did not save latest value');
+  byId('preview').click();
+  check(phase() === 'Preview · 春日' && writes === 4, 'transient state triggered a write');
+  const fresh = await restart();
+  check(phase(fresh) === 'Ready' && byId('title', fresh)?.value === '春日' &&
+    byId('body', fresh)?.value === 'newest\n🌙', 'cold restore');
+  const future = JSON.stringify({version:2, data:{format:'future'}});
+  originalSet.call(localStorage, key, future);
+  const older = await restart();
+  check(phase(older) === 'Unsupported version' && !byId('reset', older), 'future version');
+  edit(byId('title', older), 'unsaved');
+  check(localStorage.getItem(key) === future, 'newer data was overwritten');
+  originalSet.call(localStorage, key, '{bad data');
+  const broken = await restart();
+  check(phase(broken) === 'Invalid data' && localStorage.getItem(key) === '{bad data',
+    'invalid record was not protected');
+  edit(byId('title', broken), 'recovered');
+  byId('reset', broken).click();
+  await until(() => phase(broken) === 'Ready', 'replace failed');
+  check(JSON.parse(localStorage.getItem(key)).data.title === 'recovered', 'explicit replacement');
+  root.dataset.storageResult = 'pass';
+} catch (error) {
+  root.dataset.storageResult = String(error);
+} finally {
+  Storage.prototype.setItem = originalSet;
+  localStorage.removeItem(key);
+}
+</script>

@@ -1,0 +1,37 @@
+# Dengui documentation
+
+[Quick start](../README.md#quick-start) · [Complete counter](../README.md#a-complete-single-file-app) · [Build requirements](./projects.md#build-outputs) · [Release status](./roadmap-v1.md)
+
+## Build an application
+
+| I want to… | Guide | Working source |
+| --- | --- | --- |
+| Start with one file | [Preview, build and create a project](./projects.md#single-file-apps) | [Navigation and editing](../ui/driver/fixtures/navigation/navigation.mbt) |
+| Share a layout and animations | [Responsive grids, motion and reduced motion](./semantic-ui.md#adaptive-groups-and-transitions) | [Reading Journal](../demos/reading/reading.mbt) |
+| Keep a selection across rotation | [Sheet and split-pane detail](./semantic-ui.md#open-details-from-any-row) | [Inbox](../ui/driver/fixtures/detail.mbt) |
+| Edit and restore a draft | [Text input](../ui/README.mbt.md) and [versioned records](../core/README.mbt.md#store-part-of-a-model) | [Editor](../ui/driver/fixtures/storage/storage.mbt) |
+| Browse large collections | [Paged lists](./semantic-ui.md#paged-lists-on-a-page) and [wrapping text](./semantic-ui.md#wrapping-content) | [Orders](../demos/gui_bench/catalog/catalog.mbt) |
+| Draw and animate data | [Progress, charts and paths](./semantic-ui.md#progress) | [Graphics](../ui/driver/fixtures/graphics/graphics.mbt) |
+| Translate and theme the UI | [Localization and right-to-left text](./i18n.md) and [design tokens](./design-tokens.md) | [Strings](../i18n/kitchen_sink_strings.json) and [palette](../tokens/kitchen_sink_tokens.json) |
+| Add a screen to an existing product | [Embedding](./projects.md#embed-the-same-screen-in-an-existing-app) and [native controls](./semantic-ui.md#primitive-mapping) | [Apple](../hosts/apple/DengSemanticUI.swift), [Android](../hosts/android/dengui-android/src/main/java/ai/dengui/android/DenguiView.kt), [Web](../hosts/web/app.js) |
+
+## Test an application
+
+1. [Inspect a flow](./projects.md#inspect-or-replay-a-flow) with the CLI or
+   [run a MoonBit test](../ui/driver/README.mbt.md). Use stable IDs and
+   revisions to find a control and operate it.
+2. [Simulate a service](./agent-native-v2.md#simulating-a-service),
+   [advance time](./agent-native-v2.md#virtual-time) or
+   [restart the application](./agent-native-v2.md#cold-restart) in memory.
+3. [Verify several windows](./projects.md#verify-several-windows) to check
+   rendered controls, insets and hit targets. Use a real host for keyboard
+   input, accessibility, text wrapping and final motion quality.
+
+## Work on the framework
+
+- [Architecture](./architecture-v2.md) describes the reducer, host boundary and wire format.
+- [Incremental slices](../core/README.mbt.md) explains how to skip unaffected views and keep row sources stable.
+- [API and ABI compatibility](./api-freeze-v0.8.md) lists the interfaces covered by the release candidate.
+- [Development checks](./development.md) covers tests, generated files, host builds and native memory checks.
+- [Core measurements](./benchmarks-v0.8.md) and [GUI workloads](./gui-bench.md) separate pure MoonBit costs from rendered results. The external comparisons use [Web](./gui-bench.md#web-orders), [Android](./gui-bench.md#android-orders) and [iOS](./gui-bench.md#ios-orders) orders.
+- [Road to 1.0](./roadmap-v1.md) tracks remaining validation and release work.

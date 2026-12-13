@@ -1,0 +1,95 @@
+{
+  "cases": [
+    {
+      "name": "iphone-profile", "target": "ios", "taps": ["profile"],
+      "expect": {
+        "screen": "profile",
+        "enabled": ["today", "saved", "profile", "name", "note"],
+        "above": [["name", "note"], ["note", "profile"]],
+        "min_size": {"name": [160, 44], "note": [160, 55]}
+      }
+    },
+    {
+      "name": "android-profile", "target": "android", "taps": ["profile"],
+      "expect": {
+        "screen": "profile",
+        "enabled": ["today", "saved", "profile", "name", "note"],
+        "above": [["name", "note"], ["note", "profile"]],
+        "min_size": {"name": [160, 44], "note": [160, 55]}
+      }
+    },
+    {
+      "name": "mac-profile", "target": "macos", "width": 1080, "height": 690, "taps": ["profile"],
+      "expect": {
+        "screen": "profile",
+        "enabled": ["today", "saved", "profile", "name", "note"],
+        "left_of": [["profile", "name"]],
+        "above": [["name", "note"]],
+        "min_size": {"note": [160, 36]}
+      }
+    },
+    {
+      "name": "iphone", "target": "ios", "taps": ["open", "save", "saved"],
+      "expect": {
+        "screen": "saved",
+        "sheet": null,
+        "split": false,
+        "enabled": ["today", "saved", "profile", "remove"],
+        "above": [["remove", "today"]],
+        "left_of": [["today", "saved"], ["saved", "profile"]],
+        "aligned": {"width": [["today", "saved"], ["saved", "profile"]], "center_y": [["today", "profile"]], "height": [["today", "saved"], ["saved", "profile"]]},
+        "min_size": {"today": [54,44], "saved": [54,44], "profile": [54,44]}
+      }
+    },
+    {
+      "name": "android", "target": "android", "taps": ["open", "save", "saved"],
+      "expect": {
+        "screen": "saved",
+        "sheet": null,
+        "split": false,
+        "enabled": ["today", "saved", "profile", "remove"],
+        "above": [["remove", "today"]],
+        "left_of": [["today", "saved"], ["saved", "profile"]],
+        "aligned": {"width": [["today", "saved"], ["saved", "profile"]], "center_y": [["today", "profile"]], "height": [["today", "saved"], ["saved", "profile"]]},
+        "min_size": {"today": [54,44], "saved": [54,44], "profile": [54,44]}
+      }
+    },
+    {
+      "name": "mac", "target": "macos", "width": 1080, "height": 690, "taps": ["open", "save", "saved"],
+      "expect": {
+        "screen": "saved",
+        "sheet": null,
+        "split": false,
+        "enabled": ["today", "saved", "profile", "remove"],
+        "above": [["today", "saved"], ["saved", "profile"]],
+        "left_of": [["today", "remove"]],
+        "aligned": {"width": [["today", "saved"], ["saved", "profile"]], "center_x": [["today", "profile"]]},
+        "min_size": {"today": [54,44], "saved": [54,44], "profile": [54,44]}
+      }
+    },
+    {
+      "name": "mac-split", "target": "macos", "width": 1080, "height": 690, "taps": ["open"], "dark": true,
+      "expect": {
+        "screen": "today",
+        "sheet": "story",
+        "split": true,
+        "enabled": ["today", "saved", "profile", "save", "open"],
+        "left_of": [["today", "open"], ["open", "save"]],
+        "above": [["today", "saved"], ["saved", "profile"]]
+      }
+    },
+    {
+      "name": "mac-compact", "target": "macos", "width": 660, "height": 540, "taps": ["open", "save", "saved"], "dark": true,
+      "expect": {
+        "screen": "saved",
+        "sheet": null,
+        "split": false,
+        "enabled": ["today", "saved", "profile", "remove"],
+        "above": [["remove", "today"]],
+        "left_of": [["today", "saved"], ["saved", "profile"]],
+        "aligned": {"width": [["today", "saved"], ["saved", "profile"]], "center_y": [["today", "profile"]], "height": [["today", "saved"], ["saved", "profile"]]},
+        "min_size": {"today": [54,44], "saved": [54,44], "profile": [54,44]}
+      }
+    }
+  ]
+}

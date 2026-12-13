@@ -1,0 +1,22 @@
+{
+  "taps": ["login"],
+  "expect": {"sheet": "account", "enabled": ["retry"], "hidden": ["message", "login"]},
+  "cases": [
+    {
+      "name": "web-sheet", "target": "web", "locale": "ar-EG", "rtl": true,
+      "width": 390, "height": 740, "expect": {"screen": "ar"}
+    },
+    {
+      "name": "mac-sheet", "target": "macos", "locale": "ja-JP", "dark": true,
+      "width": 920, "height": 740, "expect": {"screen": "ja"}
+    },
+    {
+      "name": "iphone-sheet", "target": "ios", "locale": "zh-Hans-CN",
+      "expect": {"screen": "zh-Hans"}
+    },
+    {
+      "name": "android-sheet", "target": "android", "locale": "ar-EG", "rtl": true,
+      "expect": {"screen": "ar"}
+    }
+  ]
+}

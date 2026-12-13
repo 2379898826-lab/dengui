@@ -1,0 +1,23 @@
+{
+  "name": "Labels",
+  "default_locale": "en",
+  "locales": ["en"],
+  "entries": [
+    {
+      "key": "labels.demo",
+      "params": [
+        {"name":"name","type":"string"},
+        {"name":"match","type":"string"},
+        {"name":"type","type":"string"},
+        {"name":"arg_type","type":"string"},
+        {"name":"_","type":"string"},
+        {"name":"Photo","type":"string"},
+        {"name":"self","type":"string"},
+        {"name":"errdefer","type":"string"},
+        {"name":"lexmatch","type":"string"},
+        {"name":"count","type":"int"}
+      ],
+      "values": {"en": "{{literal}} {name}/{match}/{type}/{arg_type}/{_}/{Photo}/{self}/{errdefer}/{lexmatch}/{count} {{{name}}} \\{name} \u0001 🌙"}
+    }
+  ]
+}

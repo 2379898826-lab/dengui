@@ -1,0 +1,303 @@
+{
+  "page": {
+    "id": "feed",
+    "title": {
+      "kind": "literal",
+      "text": "News"
+    },
+    "title_mode": "large",
+    "sections": [
+      {
+        "id": "s0",
+        "header": null,
+        "footer": null,
+        "items": [
+          {
+            "kind": "button",
+            "button": {
+              "id": "b0",
+              "label": {
+                "kind": "literal",
+                "text": "Go"
+              },
+              "icon": null,
+              "role": "secondary",
+              "disabled": false,
+              "action": {
+                "event_json": {
+                  "event": 0
+                },
+                "open_sheet": null,
+                "dismiss_sheet": false,
+                "confirm": null
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "s1",
+        "header": null,
+        "footer": null,
+        "items": [
+          {
+            "kind": "button",
+            "button": {
+              "id": "b1",
+              "label": {
+                "kind": "literal",
+                "text": "Go"
+              },
+              "icon": null,
+              "role": "secondary",
+              "disabled": false,
+              "action": {
+                "event_json": {
+                  "event": 1
+                },
+                "open_sheet": null,
+                "dismiss_sheet": false,
+                "confirm": null
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "s2",
+        "header": null,
+        "footer": null,
+        "items": [
+          {
+            "kind": "button",
+            "button": {
+              "id": "b2",
+              "label": {
+                "kind": "literal",
+                "text": "Go"
+              },
+              "icon": null,
+              "role": "secondary",
+              "disabled": false,
+              "action": {
+                "event_json": {
+                  "event": 2
+                },
+                "open_sheet": null,
+                "dismiss_sheet": false,
+                "confirm": null
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "s3",
+        "header": null,
+        "footer": null,
+        "items": [
+          {
+            "kind": "button",
+            "button": {
+              "id": "b3",
+              "label": {
+                "kind": "literal",
+                "text": "Go"
+              },
+              "icon": null,
+              "role": "secondary",
+              "disabled": false,
+              "action": {
+                "event_json": {
+                  "event": 3
+                },
+                "open_sheet": null,
+                "dismiss_sheet": false,
+                "confirm": null
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "sheets": [],
+    "style": {
+      "light": {
+        "page": 15987437,
+        "surface": 16777215,
+        "ink": 1387818,
+        "muted": 5859687,
+        "accent": 1335891,
+        "hero": 1260856,
+        "on_hero": 16776693,
+        "highlight": 15135674
+      },
+      "dark": {
+        "page": 1054743,
+        "surface": 1779751,
+        "ink": 15857134,
+        "muted": 11781313,
+        "accent": 9561549,
+        "hero": 1260856,
+        "on_hero": 16776693,
+        "highlight": 15135674
+      },
+      "inset": 16,
+      "gap": 20,
+      "radius": 20,
+      "min_column": 360,
+      "max_width": 1040,
+      "motion_ms": 200,
+      "serif": false,
+      "rings": false
+    },
+    "layout": [
+      {
+        "count": 1,
+        "columns": 1,
+        "min_column": 360,
+        "motion": {
+          "ms": 180,
+          "curve": "EaseOut",
+          "fade": true,
+          "rise": 0,
+          "scale": 97
+        }
+      },
+      {
+        "count": 3,
+        "columns": 3,
+        "min_column": 240,
+        "motion": {
+          "ms": 300,
+          "curve": "Linear",
+          "fade": false,
+          "rise": 4,
+          "scale": 100
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "width": 320,
+      "font_scale": 1,
+      "reduce_motion": false,
+      "columns": 1,
+      "column_width": 288,
+      "ms": 300
+    },
+    {
+      "width": 531.75,
+      "font_scale": 1,
+      "reduce_motion": true,
+      "columns": 1,
+      "column_width": 499.75,
+      "ms": 0
+    },
+    {
+      "width": 532,
+      "font_scale": 1,
+      "reduce_motion": false,
+      "columns": 2,
+      "column_width": 240,
+      "ms": 300
+    },
+    {
+      "width": 531.75,
+      "font_scale": 0.875,
+      "reduce_motion": true,
+      "columns": 1,
+      "column_width": 499.75,
+      "ms": 0
+    },
+    {
+      "width": 532,
+      "font_scale": 0.875,
+      "reduce_motion": false,
+      "columns": 2,
+      "column_width": 240,
+      "ms": 300
+    },
+    {
+      "width": 791.75,
+      "font_scale": 1,
+      "reduce_motion": true,
+      "columns": 2,
+      "column_width": 369.875,
+      "ms": 0
+    },
+    {
+      "width": 792,
+      "font_scale": 1,
+      "reduce_motion": false,
+      "columns": 3,
+      "column_width": 240,
+      "ms": 300
+    },
+    {
+      "width": 793.5,
+      "font_scale": 1,
+      "reduce_motion": true,
+      "columns": 3,
+      "column_width": 240.5,
+      "ms": 0
+    },
+    {
+      "width": 651.75,
+      "font_scale": 1.25,
+      "reduce_motion": false,
+      "columns": 1,
+      "column_width": 619.75,
+      "ms": 300
+    },
+    {
+      "width": 652,
+      "font_scale": 1.25,
+      "reduce_motion": true,
+      "columns": 2,
+      "column_width": 300,
+      "ms": 0
+    },
+    {
+      "width": 971.75,
+      "font_scale": 1.25,
+      "reduce_motion": false,
+      "columns": 2,
+      "column_width": 459.875,
+      "ms": 300
+    },
+    {
+      "width": 972,
+      "font_scale": 1.25,
+      "reduce_motion": true,
+      "columns": 3,
+      "column_width": 300,
+      "ms": 0
+    },
+    {
+      "width": 1024,
+      "font_scale": 1.5,
+      "reduce_motion": false,
+      "columns": 2,
+      "column_width": 486,
+      "ms": 300
+    },
+    {
+      "width": 1600,
+      "font_scale": 1,
+      "reduce_motion": true,
+      "columns": 3,
+      "column_width": 322.6666666666667,
+      "ms": 0
+    },
+    {
+      "width": 1600,
+      "font_scale": 2.5,
+      "reduce_motion": false,
+      "columns": 1,
+      "column_width": 1008,
+      "ms": 300
+    }
+  ]
+}

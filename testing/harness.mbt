@@ -4,8 +4,8 @@
 pub struct TestApp[Model, Event] {
   priv core : @core.Core[Model, Event]
   priv mut last_step : @core.StepResult
-  priv mut now_ms : Int32
-  priv mut timers : Array[(Int32, Int32)]
+  priv clock : VirtualClock
+  priv storage : (MemoryStorage, StorageQueue)?
   priv emitted : Array[@core.EffectRequest]
   priv violations : Array[String]
 }
@@ -14,68 +14,56 @@ pub struct TestApp[Model, Event] {
 fn[Model, Event] TestApp::record_step(
   self : TestApp[Model, Event],
   step : @core.StepResult,
+  resolved? : Int32,
+) -> Unit {
+  self.clock.record(step, resolved?)
+  if self.storage is Some((_, queue)) {
+    queue.record(step, resolved?)
+  }
+  self.observe(step)
+}
+
+///|
+fn[Model, Event] TestApp::observe(
+  self : TestApp[Model, Event],
+  step : @core.StepResult,
 ) -> Unit {
   self.last_step = step
-  if step.cancelled_effects.length() > 0 {
-    let remaining : Array[(Int32, Int32)] = []
-    for pair in self.timers {
-      let (tid, _) = pair
-      let mut is_cancelled = false
-      for cid in step.cancelled_effects {
-        if cid == tid {
-          is_cancelled = true
-          break
-        }
-      }
-      if !is_cancelled {
-        remaining.push(pair)
-      }
-    }
-    self.timers = remaining
-  }
-  let mut has_db_migrate = false
-  for eff in step.effects {
-    if eff.kind == "db.migrate" {
-      has_db_migrate = true
-    }
+  for issue in db_conflicts(self.core, step) {
+    self.violations.push(
+      "concurrent db.migrate with \{issue.kind} at rev=\{issue.core_rev} (requests \{issue.migration_id}, \{issue.operation_id}). Chain with Effect::then_effect or effect_sequence",
+    )
   }
   for eff in step.effects {
-    if has_db_migrate &&
-      (
-        eff.kind == "db.query" ||
-        eff.kind == "db.exec" ||
-        eff.kind == "db.batch"
-      ) {
-      self.violations.push(
-        "concurrent db.migrate with \{eff.kind} at rev=\{step.rev}; chain sequentially with Effect::then_effect or effect_sequence",
-      )
-    }
     self.emitted.push(eff)
-    if eff.kind == "timer.after" && eff.expects_result {
-      let delay = match eff.payload {
-        Object(obj) =>
-          match obj.get("ms") {
-            Some(Number(n, ..)) => if n < 0.0 { 0 } else { n.to_int() }
-            _ => 0
-          }
-        _ => 0
-      }
-      self.timers.push((eff.id, self.now_ms + delay))
-    }
   }
 }
 
 ///|
+/// Stream events remain manual unless you enable `intervals`. Pass
+/// `storage=MemoryStorage::new()` to opt in to explicit storage flushes.
 pub fn[Model, Event] TestApp::start(
   spec : @core.AppSpec[Model, Event],
+  intervals~ : Bool = false,
+  storage? : MemoryStorage,
 ) -> TestApp[Model, Event] {
-  let core = @core.Core::new(spec)
+  TestApp::from_core(@core.Core::new(spec), intervals~, storage?)
+}
+
+///|
+/// Start a fresh, configured runtime under the virtual clock, for example
+/// `@testing.TestApp::from_core(@core.Core::with_slices(spec, selectors))`.
+pub fn[Model, Event] TestApp::from_core(
+  core : @core.Core[Model, Event],
+  intervals~ : Bool = false,
+  storage? : MemoryStorage,
+) -> TestApp[Model, Event] {
   let step = core.snapshot()
   let app : TestApp[Model, Event] = {
     core,
     last_step: step,
-    now_ms: 0,
-    timers: [],
+    clock: VirtualClock::new(intervals~),
+    storage: storage.map(records => (records, StorageQueue::new())),
     emitted: [],
     violations: [],
   }
@@ -132,7 +120,7 @@ pub fn[Model, Event] TestApp::resolve(
   id : Int32,
   result : Json,
 ) -> Unit {
-  self.record_step(self.core.resolve(id, result.stringify()))
+  self.record_step(self.core.resolve(id, result.stringify()), resolved=id)
 }
 
 ///|
@@ -249,35 +237,50 @@ pub fn[Model, Event] TestApp::emit_sub(
 }
 
 ///|
+/// Advance virtual time by a nonnegative amount. Negative values act as
+/// zero for compatibility. Runaway timers count as a harness violation.
 pub fn[Model, Event] TestApp::advance_ms(
   self : TestApp[Model, Event],
   delta_ms : Int32,
 ) -> Unit {
-  let step_delta = if delta_ms < 0 { 0 } else { delta_ms }
-  let target = self.now_ms + step_delta
-  for ;; {
-    let mut best_idx = -1
-    let mut best_id = 0
-    let mut best_due = 0
-    for i, pair in self.timers {
-      let (id, due) = pair
-      if due <= target &&
-        (best_idx == -1 || due < best_due || (due == best_due && id < best_id)) {
-        best_idx = i
-        best_id = id
-        best_due = due
-      }
-    }
-    if best_idx == -1 {
-      break
-    }
-    ignore(self.timers.remove(best_idx))
-    if best_due > self.now_ms {
-      self.now_ms = best_due
-    }
-    self.resolve(best_id, Json::object({ "ok": Json::boolean(true) }))
+  if self.try_advance_ms(delta_ms.max(0)) is Err(message) {
+    self.violations.push(message)
   }
-  self.now_ms = target
+}
+
+///|
+/// Advance with an explicit callback budget. A limit leaves the clock
+/// at the last delivered deadline. Inspect `elapsed_ms` or resume with
+/// the remaining amount. No host services run.
+pub fn[Model, Event] TestApp::try_advance_ms(
+  self : TestApp[Model, Event],
+  delta_ms : Int32,
+  max_steps~ : Int32 = 10000,
+) -> Result[Int32, String] {
+  self.clock.advance(self.core, delta_ms, max_steps~, on_step=step => {
+    if self.storage is Some((_, queue)) {
+      queue.record(step)
+    }
+    self.observe(step)
+    Ok(())
+  })
+}
+
+///|
+/// Run queued storage operations against the supplied in-memory records.
+/// Timers, databases, and network requests remain under test control.
+pub fn[Model, Event] TestApp::flush_storage(
+  self : TestApp[Model, Event],
+  max_steps~ : Int32 = 10000,
+) -> Result[Int32, String] {
+  guard self.storage is Some((records, queue)) else {
+    return Err("start the test with storage=MemoryStorage::new()")
+  }
+  queue.flush(self.core, records, max_steps~, on_step=step => {
+    self.clock.record(step)
+    self.observe(step)
+    Ok(())
+  })
 }
 
 ///|
@@ -466,8 +469,21 @@ pub fn[Model, Event] TestApp::last_step(
 }
 
 ///|
+/// The original 32-bit accessor saturates. Use `elapsed_ms` for long runs.
 pub fn[Model, Event] TestApp::now_ms(self : TestApp[Model, Event]) -> Int32 {
-  self.now_ms
+  self.clock.now_ms().min(2147483647L).to_int()
+}
+
+///|
+/// Elapsed milliseconds without the 32-bit limit.
+pub fn[Model, Event] TestApp::elapsed_ms(self : TestApp[Model, Event]) -> Int64 {
+  self.clock.now_ms()
+}
+
+///|
+/// Absolute deadline of the next scheduled callback, if any.
+pub fn[Model, Event] TestApp::next_ms(self : TestApp[Model, Event]) -> Int64? {
+  self.clock.next_ms()
 }
 
 ///|

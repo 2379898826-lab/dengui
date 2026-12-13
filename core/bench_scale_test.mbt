@@ -75,23 +75,58 @@ fn scale_spec(
     },
     decode_event=fn(_) { Err("unused") },
     view_slices=fn(m, _env) {
-      let thread : Array[Json] = []
-      for msg in m.messages {
-        if msg.conv == m.active_conv {
-          thread.push(
-            Json::object({
-              "id": Json::number(msg.id.to_double()),
-              "body": Json::string(msg.body),
-              "outgoing": Json::boolean(msg.outgoing),
-            }),
-          )
-        }
-      }
       {
         "inbox": Json::array(m.conversations.map(Json::string)),
-        "messages": Json::array(thread),
+        "messages": scale_thread(m.messages, m.active_conv),
         "composer": Json::string(m.draft),
       }
+    },
+  )
+}
+
+///|
+fn scale_thread(messages : Array[ScaleMessage], conv : Int32) -> Json {
+  let thread : Array[Json] = []
+  for msg in messages {
+    if msg.conv == conv {
+      thread.push(
+        Json::object({
+          "id": Json::number(msg.id.to_double()),
+          "body": Json::string(msg.body),
+          "outgoing": Json::boolean(msg.outgoing),
+        }),
+      )
+    }
+  }
+  Json::array(thread)
+}
+
+///|
+priv struct ThreadInput {
+  active_conv : Int32
+  messages : Array[ScaleMessage]
+}
+
+///|
+impl Eq for ThreadInput with fn equal(a, b) {
+  a.active_conv == b.active_conv && physical_equal(a.messages, b.messages)
+}
+
+///|
+fn incremental_scale_core() -> @core.Core[ScaleModel, ScaleEvent] {
+  let spec = scale_spec(100, 5000)
+  @core.Core::with_slices(
+    { ..spec, view_slices: fn(m, _) { { "composer": Json::string(m.draft) } }, },
+    {
+      "inbox": @core.Slice::select(fn(m, _) { m.conversations }, fn(names) {
+        Json::array(names.map(Json::string))
+      }),
+      "messages": @core.Slice::select(
+        fn(m, _) {
+          ThreadInput::{ active_conv: m.active_conv, messages: m.messages, }
+        },
+        fn(input) { scale_thread(input.messages, input.active_conv) },
+      ),
     },
   )
 }
@@ -106,14 +141,29 @@ test "bench 5k chat + 100 inbox slices and switching" (b : @bench.T) {
     let step = core.dispatch(EditDraft("typing-" + k.to_string()))
     b.keep(step.to_json_string())
   })
-  b.bench(name="scale_5k_append_1_msg", fn() {
-    k = k + 1
-    let step = core.dispatch(AppendMsg(conv=0, body="live-" + k.to_string()))
+  let incremental = incremental_scale_core()
+  ignore(incremental.snapshot())
+  let mut edit = 0
+  b.bench(name="scale_5k_composer_selected", fn() {
+    edit += 1
+    let step = incremental.dispatch(EditDraft("typing-" + edit.to_string()))
+    b.keep(step.to_json_string())
+  })
+  // Every sample starts with exactly 5,000 messages. The immutable seed
+  // is shared, while startup and the first snapshot are timed explicitly.
+  let seed = scale_spec(100, 5000)
+  b.bench(name="scale_5k_start_append_1_msg", fn() {
+    let fresh = @core.Core::new(seed)
+    ignore(fresh.snapshot())
+    let step = fresh.dispatch(AppendMsg(conv=0, body="live"))
     b.keep(step.changed_slices.length())
   })
+  let switching = @core.Core::new(seed)
+  ignore(switching.snapshot())
+  k = 0
   b.bench(name="scale_100_switch_conv", fn() {
     k = k + 1
-    let step = core.dispatch(SwitchConv(k % 100))
+    let step = switching.dispatch(SwitchConv(k % 100))
     b.keep(step.to_json_string())
   })
 }

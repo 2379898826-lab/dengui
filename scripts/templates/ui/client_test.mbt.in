@@ -1,0 +1,14 @@
+///|
+test "edit and activate through the rendered page" {
+  let app = @client.runtime()
+  let result = @driver.run(app, [
+    { "cmd": "edit", "id": "label", "value": "Books", "rev": 1 },
+    { "cmd": "activate", "id": "add", "rev": "current" },
+    { "cmd": "activate", "id": "reset", "rev": "current" },
+  ])
+  assert_eq(app.model().label, "Books")
+  assert_eq(app.model().count, 1)
+  assert_true(
+    result is { "ok": true, "ui": { "confirm": { "destructive": true, .. }, .. }, .. },
+  )
+}

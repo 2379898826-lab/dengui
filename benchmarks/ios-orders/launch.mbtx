@@ -1,0 +1,386 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+  "moonbitlang/core/test",
+}
+----
+
+///|
+let bundles : ReadOnlyArray[String] = [
+  "org.dengui.preview.pcatalog", "org.dengui.peer.orders",
+]
+
+///|
+let order : ReadOnlyArray[Int32] = [0, 1, 1, 0, 1, 0, 0, 1]
+
+///|
+fn test_name(index : Int32) -> String {
+  "OrdersLaunchTests/test0\{index + 1}" +
+  (if order[index] == 0 { "Dengui" } else { "NSH" }) +
+  "()"
+}
+
+///|
+#derive(FromJson, ToJson)
+struct Artifact {
+  bundle : String
+  executable_bytes : Int32
+  executable_sha256 : String
+  bytecode_sha256 : String
+}
+
+///|
+#derive(FromJson, ToJson)
+struct Block {
+  case_id : String
+  bundle : String
+  opens_s : Array[Double]
+  frame_s : Array[Double]
+  responsive_s : Array[Double]
+}
+
+///|
+#derive(FromJson, ToJson)
+struct Report {
+  schema : Int32
+  model : String
+  os : String
+  build : String
+  arch : String
+  apps : Array[Artifact]
+  blocks : Array[Block]
+}
+
+///|
+fn valid_hash(value : String) -> Bool {
+  value.length() == 64 && value.iter().all(c => c.is_ascii_hexdigit())
+}
+
+///|
+fn stats(seconds : Array[Double]) -> Json {
+  let v = seconds.map(t => t * 1000.0)
+  v.sort()
+  let n = v.length()
+  Json::object({
+    "n": Json(n),
+    "p50": Json(v[(n - 1) / 2]),
+    "p95": Json(v[n - 1 - n / 20]),
+    "max": Json(v[n - 1]),
+  })
+}
+
+///|
+fn summary(r : Report) -> Json raise {
+  guard r.schema == 1 &&
+    r.model != "" &&
+    r.os != "" &&
+    r.build != "" &&
+    r.arch == "arm64" &&
+    r.apps.length() == 2 &&
+    r.blocks.length() == order.length() else {
+    fail("expected a complete arm64 simulator run")
+  }
+  for i, app in r.apps {
+    guard app.bundle == bundles[i] &&
+      app.executable_bytes > 0 &&
+      valid_hash(app.executable_sha256) &&
+      (if i == 0 {
+        app.bytecode_sha256 == ""
+      } else {
+        valid_hash(app.bytecode_sha256)
+      }) else {
+      fail("invalid executable or bytecode identity")
+    }
+  }
+  let mut last = 0.0
+  let frames : Array[Array[Double]] = [[], []]
+  let ready : Array[Array[Double]] = [[], []]
+  for k, block in r.blocks {
+    let i = order[k]
+    guard block.bundle == bundles[i] &&
+      block.case_id == test_name(k) &&
+      block.opens_s.length() == 6 &&
+      block.frame_s.length() == 5 &&
+      block.responsive_s.length() == 5 else {
+      fail("incomplete or unbalanced launch block")
+    }
+    for j, start in block.opens_s {
+      guard start.is_finite() && start > last else {
+        fail("misordered application launches")
+      }
+      last = start
+      if j == 0 {
+        continue
+      }
+      let frame = block.frame_s[j - 1]
+      let responsive = block.responsive_s[j - 1]
+      guard frame.is_finite() &&
+        responsive.is_finite() &&
+        frame > 0.0 &&
+        responsive >= frame else {
+        fail("invalid launch interval")
+      }
+      last += responsive
+      frames[i].push(frame)
+      ready[i].push(responsive)
+    }
+  }
+  Json(
+    Array::makei(2, i => {
+      Json::object({
+        "bundle": Json(bundles[i]),
+        "frame_ms": stats(frames[i]),
+        "responsive_ms": stats(ready[i]),
+      })
+    }),
+  )
+}
+
+///|
+async fn command(program : String, args : Array[String]) -> String {
+  @process.Cmd(program, args, accepted_exit_code=code => code == 0)
+  .run(stdout=Collect)
+  .stdout_text()
+  .trim()
+  .to_owned()
+}
+
+///|
+async fn results(path : String, kind : String, test_id? : String) -> Json {
+  let args = [
+    "xcresulttool", "get", "test-results", kind, "--compact", "--path", path,
+  ]
+  if test_id is Some(name) {
+    args.push("--test-id")
+    args.push(name)
+  }
+  @json.parse(command("xcrun", args))
+}
+
+///|
+async fn digest(path : String) -> String {
+  command("shasum", ["-a", "256", path]).split(" ").next().unwrap().to_owned()
+}
+
+///|
+async fn artifact(device : String, i : Int32) -> Artifact {
+  let bundle = bundles[i]
+  let dir = command("xcrun", [
+    "simctl", "get_app_container", device, bundle, "app",
+  ])
+  let binary = dir + "/" + (if i == 0 { "DenguiApp" } else { "Orders" })
+  {
+    bundle,
+    executable_bytes: @string.parse_int(command("stat", ["-f", "%z", binary])),
+    executable_sha256: digest(binary),
+    bytecode_sha256: if i == 0 {
+      ""
+    } else {
+      digest(dir + "/nsh/bundle.nshc")
+    },
+  }
+}
+
+///|
+fn samples(metrics : Array[Json], name : String) -> Array[Double] raise {
+  let key = "com.apple.dt.XCTMetric_ApplicationLaunch-" + name + ".duration"
+  for item in metrics {
+    if item
+      is {
+        "identifier": String(id),
+        "unitOfMeasurement": "s",
+        "measurements": raw,
+        ..
+      } &&
+      id == key {
+      return @json.from_json(raw)
+    }
+  }
+  fail("missing XCTest launch metric " + name)
+}
+
+///|
+fn opens(raw : Json, device : String, bundle : String) -> Array[Double] raise {
+  guard raw
+    is {
+      "testRuns": [
+        {
+          "device": { "deviceId": String(id), .. },
+          "activities": Array(activities),
+          ..
+        },
+      ],
+      ..
+    } &&
+    id == device else {
+    fail("wrong test device or repeated test")
+  }
+  let out = []
+  for action in activities {
+    if action is { "title": String(title), .. } && title.has_prefix("Open ") {
+      guard title == "Open " + bundle &&
+        action
+        is {
+          "startTime": Number(t, ..),
+          "childActivities": [{ "title": String(launch), .. }],
+          ..
+        } &&
+        launch == "Launch " + bundle else {
+        fail("wrong launch target")
+      }
+      out.push(t)
+    }
+  }
+  out
+}
+
+///|
+async fn collect(path : String) -> Report {
+  guard results(path, "summary")
+    is {
+      "result": "Passed",
+      "totalTestCount": 9,
+      "passedTests": 9,
+      "failedTests": 0,
+      "skippedTests": 0,
+      "devicesAndConfigurations": [
+        {
+          "device": {
+            "deviceId": String(device),
+            "osVersion": String(os),
+            "platform": "iOS Simulator",
+            "modelName": String(model),
+            "osBuildNumber": String(build),
+            "architecture": String(arch),
+            ..
+          },
+          ..
+        },
+      ],
+      ..
+    } else {
+    fail("expected one successful Launch suite with all nine tests")
+  }
+  guard results(path, "metrics") is Array(tests) && tests.length() == 8 else {
+    fail("expected eight launch tests")
+  }
+  let blocks = []
+  for k, i in order {
+    let name = test_name(k)
+    guard tests
+      .iter()
+      .find_first(t => t is { "testIdentifier": String(id), .. } && id == name)
+      is Some(
+        {
+          "testRuns": [
+            {
+              "device": { "deviceId": String(serial), .. },
+              "metrics": Array(metrics),
+              ..
+            },
+          ],
+          ..
+        },
+      ) &&
+      serial == device &&
+      metrics.length() == 2 else {
+      fail("missing paired metrics for " + name)
+    }
+    let bundle = bundles[i]
+    let activities = results(path, "activities", test_id=name)
+    blocks.push(Block::{
+      case_id: name,
+      bundle,
+      opens_s: opens(activities, device, bundle),
+      frame_s: samples(metrics, "AppLaunch"),
+      responsive_s: samples(
+        metrics, "ApplicationFirstFramePresentationResponsive",
+      ),
+    })
+  }
+  let apps = [artifact(device, 0), artifact(device, 1)]
+  { schema: 1, model, os, build, arch, apps, blocks, }
+}
+
+///|
+test "require both an open and a launch of the expected bundle" {
+  let data : Json = {
+    "testRuns": [
+      {
+        "device": { "deviceId": "phone" },
+        "activities": [
+          { "title": "Set Up" },
+          {
+            "title": "Open test",
+            "startTime": 20,
+            "childActivities": [{ "title": "Launch test" }],
+          },
+        ],
+      },
+    ],
+  }
+  assert_eq(opens(data, "phone", "test"), [20.0])
+  @test.assert_raise(() => opens(data, "phone", "different"))
+  @test.assert_raise(() => opens(data, "other", "test"))
+  @test.assert_raise(() => samples([], "AppLaunch"))
+}
+
+///|
+test "pairwise launch metrics exclude warmups and reject reordered blocks" {
+  let r = Report::{
+    schema: 1,
+    model: "phone",
+    os: "27",
+    build: "test",
+    arch: "arm64",
+    apps: Array::makei(2, i => Artifact::{
+      bundle: bundles[i],
+      executable_bytes: 120,
+      executable_sha256: i.to_string().repeat(64),
+      bytecode_sha256: if i == 0 {
+        ""
+      } else {
+        "f".repeat(64)
+      },
+    }),
+    blocks: Array::makei(order.length(), k => Block::{
+      case_id: test_name(k),
+      bundle: bundles[order[k]],
+      opens_s: Array::makei(6, j => (k * 10 + j + 1).to_double()),
+      frame_s: [0.01, 0.01, 0.01, 0.02, 0.03],
+      responsive_s: [0.03, 0.035, 0.04, 0.05, 0.06],
+    }),
+  }
+  assert_true(
+    summary(r) is [{ "frame_ms": { "n": 20, "p50": 10, "p95": 30, .. }, .. }, _],
+  )
+  r.blocks[0].responsive_s[0] = 0.001
+  @test.assert_raise(() => summary(r))
+  r.blocks[0].responsive_s[0] = 0.03
+  r.blocks[1].opens_s[0] = 1
+  @test.assert_raise(() => summary(r))
+  r.blocks[1] = r.blocks[2]
+  @test.assert_raise(() => summary(r))
+}
+
+///|
+async fn main {
+  match @env.args() {
+    [_, "collect", path] => {
+      let r = collect(path)
+      let overview = summary(r)
+      @fs.mkdir("dist", recursive=true, allow_existing=true)
+      @fs.write_text("dist/ios-orders.json", Json(r).stringify() + "\n")
+      println(overview.stringify())
+    }
+    [_, "verify", path] => {
+      let raw = @json.parse(@fs.read_text(path))
+      println(summary(@json.from_json(raw)).stringify())
+    }
+    _ => fail("use collect <Launch.xcresult> or verify <ios-orders.json>")
+  }
+}

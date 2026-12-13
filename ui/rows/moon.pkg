@@ -1,0 +1,10 @@
+import {
+  "dengui/ui",
+  "dengui/core",
+}
+
+import {
+  "moonbitlang/core/bench",
+  "moonbitlang/core/test",
+  "moonbitlang/core/json",
+} for "test"

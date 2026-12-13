@@ -1,0 +1,493 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/process" @shell,
+  "moonbitlang/core/env",
+  "moonbitlang/core/string",
+}
+----
+
+///|
+async fn adb(serial : String, args : Array[String]) -> String {
+  let exe = match @env.get_env_var("ANDROID_HOME") {
+    Some(home) => home + "/platform-tools/adb"
+    None => "adb"
+  }
+  let result = @shell.Cmd(exe, ["-s", serial, "wait-for-device"] + args, accepted_exit_code=code => {
+    code == 0
+  }).run(stdout=Collect)
+  result.stdout_text()
+}
+
+///|
+fn app_id() -> String {
+  if @env.args().contains("network") {
+    "org.dengui.preview.pnetwork"
+  } else if @env.args().contains("progress") {
+    "org.dengui.preview.pprogress"
+  } else if @env.args().contains("navigation") {
+    "org.dengui.preview.pnavigation"
+  } else if @env.args().contains("detail") || @env.args().contains("split") {
+    "org.dengui.preview.pdetail"
+  } else if @env.args().contains("catalog") {
+    if @env.args().contains("benchmark") {
+      "org.dengui.preview.pcatalog.benchmark"
+    } else {
+      "org.dengui.preview.pcatalog"
+    }
+  } else if @env.args().contains("inventory") {
+    "ai.dengui.inventory"
+  } else {
+    "ai.dengui.reading"
+  }
+}
+
+///|
+// Locate an exact label in the test process. The text node's center lies
+// inside its parent button, independently of emulator density.
+fn center(
+  xml : String,
+  label : String,
+  editable~ : Bool = false,
+  control? : String,
+) -> (String, String) raise {
+  for block in xml.split("<node ") {
+    let node = block.split(">").next().unwrap()
+    if !node.contains("package=\"" + app_id() + "\"") {
+      continue
+    }
+    if control is Some(id) && !node.contains("resource-id=\"" + id + "\"") {
+      continue
+    }
+    if editable {
+      if !node.contains("class=\"android.widget.EditText\"") ||
+        !node.contains("enabled=\"true\"") {
+        continue
+      }
+    } else if !node.contains("text=\"" + label + "\"") {
+      continue
+    }
+    guard node.split("bounds=\"[").drop(1).next() is Some(rest) &&
+      rest.split("]\"").next() is Some(rect) &&
+      rect
+      .to_owned()
+      .replace(old="][", new=",")
+      .split(",")
+      .map(s => s.to_owned())
+      .to_array()
+      is [left, top, right, bottom] else {
+      fail("Missing bounds for " + label)
+    }
+    let x = (@string.parse_int(left) + @string.parse_int(right)) / 2
+    let y = (@string.parse_int(top) + @string.parse_int(bottom)) / 2
+    return (x.to_string(), y.to_string())
+  }
+  fail("Missing control " + label)
+}
+
+///|
+async fn layout(
+  serial : String,
+  expected : String,
+  hidden? : String,
+  rotation? : Int32,
+) -> String {
+  // An interrupted adb connection can leave UiAutomation registered for a
+  // short time. Retry only the read. Never replay a tap or count an empty
+  // transport response as an observation of the app.
+  let mut unavailable = 0
+  let mut observed = 0
+  while observed < 4 {
+    let xml = adb(serial, ["exec-out", "uiautomator", "dump", "/dev/tty"])
+    if !xml.contains("</hierarchy>") {
+      unavailable += 1
+      guard unavailable <= 5 else {
+        fail("UiAutomation unavailable while waiting for " + expected)
+      }
+      @async.sleep(500 * unavailable)
+      continue
+    }
+    observed += 1
+    if xml.contains("package=\"" + app_id() + "\"") &&
+      xml.contains("text=\"" + expected) &&
+      !(rotation is Some(r) && !xml.contains("rotation=\"\{r}\"")) &&
+      !(hidden is Some(label) && xml.contains("text=\"" + label + "\"")) {
+      return xml
+    }
+    @async.sleep(250)
+  }
+  fail("Expected visible text " + expected)
+}
+
+///|
+// Compose exposes the click action on the parent of the text label.
+// UiAutomation omits stateDescription. Verify both native ranges by
+// role and accessible name, then observe the linked action at its limit.
+fn check_progress(xml : String, can_advance : Bool) -> Unit raise {
+  let mut bars = 0
+  let mut enabled = None
+  let mut matched = false
+  for block in xml.split("<node ") {
+    let node = block.split(">").next().unwrap()
+    if !node.contains("package=\"" + app_id() + "\"") {
+      continue
+    }
+    if node.contains("class=\"android.widget.ProgressBar\"") {
+      let expected = if bars == 0 { "Photo upload" } else { "Library scan" }
+      guard node.contains("content-desc=\"" + expected + "\"") &&
+        node.contains("clickable=\"false\"") else {
+        fail("Expected a read-only progress indicator for " + expected)
+      }
+      bars += 1
+    }
+    if node.contains("clickable=\"true\"") {
+      enabled = Some(node.contains("enabled=\"true\""))
+    }
+    if node.contains("text=\"Upload next\"") {
+      guard enabled == Some(can_advance) else {
+        fail("Unexpected advance button state")
+      }
+      matched = true
+    }
+  }
+  guard bars == 2 && matched else { fail("Missing progress controls") }
+}
+
+///|
+// Compose maps the selected semantics of a clickable row to a checked
+// accessibility node on some versions of Android.
+fn selected_action(xml : String, label : String) -> Bool raise {
+  let mut current = None
+  for block in xml.split("<node ") {
+    let node = block.split(">").next().unwrap()
+    if !node.contains("package=\"" + app_id() + "\"") {
+      continue
+    }
+    if node.contains("clickable=\"true\"") {
+      current = Some(
+        node.contains("checked=\"true\"") || node.contains("selected=\"true\""),
+      )
+    }
+    if node.contains("text=\"" + label + "\"") && current is Some(value) {
+      return value
+    }
+  }
+  fail("Missing actionable row " + label)
+}
+
+///|
+// Rotate a phone whose short and long sides straddle the split threshold.
+// Keep both commands and cleanup scoped to a disposable emulator.
+async fn check_split(serial : String) -> Unit {
+  let rotate = ["shell", "wm", "user-rotation"]
+  let prior = adb(serial, [
+      "shell", "settings", "get", "system", "user_rotation",
+    ])
+    .trim()
+    .to_owned()
+  guard adb(serial, ["shell", "getprop", "ro.kernel.qemu"]).trim() == "1" &&
+    adb(serial, rotate).trim() == "free" &&
+    ["0", "1", "2", "3"].contains(prior) else {
+    fail("split test requires an emulator with auto-rotate enabled")
+  }
+  defer @async.protect_from_cancel(() => {
+    ignore(adb(serial, rotate + ["lock", prior]))
+    ignore(adb(serial, rotate + ["free"]))
+  })
+  ignore(adb(serial, rotate + ["lock", "0"]))
+  let (x, y) = center(layout(serial, "Read 4"), "Read 4")
+  ignore(adb(serial, ["shell", "input", "tap", x, y]))
+  ignore(center(layout(serial, "Part 1 of message 4"), "Part 1 of message 4"))
+  ignore(adb(serial, rotate + ["lock", "1"]))
+  let wide = layout(serial, "Read 2")
+  ignore(center(wide, "Done"))
+  ignore(center(wide, "Closed 0"))
+  ignore(center(wide, "Part 1 of message 4"))
+  let (x, y) = center(wide, "Read 2")
+  guard !selected_action(wide, "Read 2") else { fail("Unexpected selection") }
+  let (save, _) = center(wide, "Save message")
+  guard @string.parse_int(x) < @string.parse_int(save) else {
+    fail("Expected the page and the selected message side by side")
+  }
+  ignore(adb(serial, ["shell", "input", "tap", x, y]))
+  let changed = layout(serial, "Part 1 of message 2")
+  ignore(center(changed, "Part 1 of message 2"))
+  guard selected_action(changed, "Read 2") &&
+    !selected_action(changed, "Read 1") else {
+    fail("Expected one selected row")
+  }
+  ignore(adb(serial, rotate + ["lock", "0"]))
+  // Both phases expose Done. Only the sheet excludes the page from
+  // the foreground accessibility tree, including its selected row.
+  let compact = layout(serial, "Part 1 of message 2", hidden="Read 2")
+  ignore(center(compact, "Done"))
+  guard !compact.contains("text=\"Closed 0\"") else {
+    fail("Background still exposed after rotation")
+  }
+  let (x, y) = center(compact, "Save message")
+  ignore(adb(serial, ["shell", "input", "tap", x, y]))
+  let saved = layout(serial, "Saved 1")
+  ignore(center(saved, "Closed 0"))
+  let (x, y) = center(saved, "Read 4")
+  ignore(adb(serial, ["shell", "input", "tap", x, y]))
+  ignore(center(layout(serial, "Part 1 of message 4"), "Part 1 of message 4"))
+  ignore(adb(serial, rotate + ["lock", "1"]))
+  ignore(center(layout(serial, "Read 2", rotation=1), "Part 1 of message 4"))
+  ignore(adb(serial, ["shell", "input", "keyevent", "KEYCODE_BACK"]))
+  let closed = layout(serial, "Closed 1")
+  ignore(center(closed, "Saved 1"))
+  ignore(center(closed, "Read 2"))
+  ignore(adb(serial, rotate + ["lock", "0"]))
+  let (x, y) = center(layout(serial, "Read 2", rotation=0), "Read 2")
+  ignore(adb(serial, ["shell", "input", "tap", x, y]))
+  let (x, y) = center(
+    layout(serial, "Part 1 of message 2", hidden="Read 2"),
+    "Done",
+  )
+  ignore(adb(serial, ["shell", "input", "tap", x, y]))
+  ignore(center(layout(serial, "Closed 2"), "Saved 1"))
+  println(
+    "Selection across rotation, foreground isolation, save, Back and Done passed",
+  )
+}
+
+///|
+// Install the corresponding APK on a test emulator first. Restart only
+// the selected test application. Pass "inventory" for the fixture provider
+// or "catalog", "detail", "navigation" or "progress" for single-file CLI builds.
+// "catalog benchmark" exercises the separate, minified benchmark package.
+// "split" uses the detail app on a disposable auto-rotating emulator.
+// "network" requires a disposable emulator with airplane mode off. It
+// toggles the emulator's airplane mode and restores it even on failure.
+async fn main {
+  guard @env.get_env_var("ANDROID_SERIAL") is Some(serial) &&
+    serial.has_prefix("emulator-") else {
+    fail("Set ANDROID_SERIAL to a test emulator, e.g. emulator-5554")
+  }
+  @async.with_timeout(120000, () => {
+    let launch = [
+      "shell",
+      "am",
+      "start",
+      "-S",
+      "-W",
+      "-n",
+      app_id() + "/ai.dengui.compose.MainActivity",
+    ]
+    ignore(adb(serial, launch))
+    if @env.args().contains("split") {
+      check_split(serial)
+      return
+    }
+    if @env.args().contains("navigation") {
+      let (x, y) = center(layout(serial, "Profile"), "Profile")
+      ignore(adb(serial, ["shell", "input", "tap", x, y]))
+      let page = layout(serial, "Bio")
+      let (x, y) = center(page, "Bio", editable=true, control="note")
+      ignore(adb(serial, ["shell", "input", "tap", x, y]))
+      for
+        (kind, key) in [
+          ("text", "1234"),
+          ("keyevent", "KEYCODE_ENTER"),
+          ("text", "5678"),
+          ("keyevent", "KEYCODE_DPAD_LEFT"),
+          ("keyevent", "KEYCODE_DEL"),
+          ("text", "9"),
+        ] {
+        ignore(adb(serial, ["shell", "input", kind, key]))
+      }
+      let lines = "1234&#10;5698"
+      let edited = layout(serial, lines)
+      ignore(center(edited, lines, control="note"))
+      let (x, y) = center(edited, "Saved")
+      ignore(adb(serial, ["shell", "input", "tap", x, y]))
+      let saved = layout(serial, "No saved stories")
+      let (x, y) = center(saved, "Profile")
+      ignore(adb(serial, ["shell", "input", "tap", x, y]))
+      ignore(center(layout(serial, lines), lines, control="note"))
+      println("Multiline cursor edits survived switching destinations")
+      return
+    }
+    if @env.args().contains("progress") {
+      let mut tree = layout(serial, "Upload next")
+      check_progress(tree, true)
+      for i in 0..<5 {
+        let label = if i == 3 { "Reset" } else { "Upload next" }
+        let (x, y) = center(tree, label)
+        ignore(adb(serial, ["shell", "input", "tap", x, y]))
+        tree = layout(serial, "Upload next")
+        check_progress(tree, i != 2)
+      }
+      println("Named progress, completion, reset and restart passed")
+      return
+    }
+    if @env.args().contains("network") {
+      let mode = ["shell", "cmd", "connectivity", "airplane-mode"]
+      guard adb(serial, ["shell", "getprop", "ro.kernel.qemu"]).trim() == "1" &&
+        adb(serial, mode).trim() == "disabled" else {
+        fail("network test requires a disposable online emulator")
+      }
+      ignore(center(layout(serial, "Online"), "Online"))
+      defer @async.protect_from_cancel(() => {
+        ignore(adb(serial, mode + ["disable"]))
+      })
+      ignore(adb(serial, mode + ["enable"]))
+      ignore(center(layout(serial, "Offline"), "Offline"))
+      ignore(adb(serial, mode + ["disable"]))
+      let online = layout(serial, "Online")
+      let (x, y) = center(online, "Stop watching")
+      ignore(adb(serial, ["shell", "input", "tap", x, y]))
+      ignore(center(layout(serial, "Stopped"), "Stopped"))
+      ignore(adb(serial, mode + ["enable"]))
+      @async.sleep(1500)
+      ignore(center(layout(serial, "Stopped"), "Stopped"))
+      println(
+        "Default network loss, restoration and stopped subscription passed",
+      )
+      return
+    }
+    if @env.args().contains("detail") {
+      let mut tree = layout(serial, "Read 4")
+      for
+        (button, expected) in [
+          ("Read 4", "Part 1 of message 4"),
+          ("back", "Closed 1"),
+          ("Read 2", "Part 1 of message 2"),
+          ("Save message", "Saved 1"),
+        ] {
+        if button == "back" {
+          ignore(adb(serial, ["shell", "input", "keyevent", "KEYCODE_BACK"]))
+        } else {
+          let (x, y) = center(tree, button)
+          ignore(adb(serial, ["shell", "input", "tap", x, y]))
+        }
+        tree = layout(serial, expected)
+        ignore(center(tree, expected))
+      }
+      ignore(center(tree, "Closed 1"))
+      ignore(center(tree, "Read 4"))
+      println("Row detail, Android Back, re-selection, save and return passed")
+      return
+    }
+    if @env.args().contains("catalog") {
+      let mut tree = layout(serial, "Order #1")
+      for
+        (label, next) in [
+          ("Order #1", "#1"),
+          ("Reverse order", "Order #1000000"),
+          ("Order #1000000", "#1000000"),
+          ("Show 10,000 orders", "Order #10000"),
+        ] {
+        let (x, y) = center(tree, label)
+        ignore(adb(serial, ["shell", "input", "tap", x, y]))
+        tree = layout(serial, next)
+        ignore(center(tree, next))
+        if label == "Reverse order" {
+          ignore(center(tree, "#1"))
+        }
+      }
+      ignore(center(tree, "None"))
+      let (x, bottom) = center(tree, "Order #10000")
+      let (_, top) = center(tree, "Order ID")
+      ignore(adb(serial, ["shell", "input", "swipe", x, bottom, x, top, "150"]))
+      let after = layout(serial, "Order #")
+      if after.contains("text=\"Order #10000\"") {
+        // Fling distance varies with the emulator. A row that remains
+        // visible must move by at least half the drag distance.
+        let (_, y) = center(after, "Order #10000")
+        if @string.parse_int(y) >=
+          (@string.parse_int(top) + @string.parse_int(bottom)) / 2 {
+          fail("The order list did not move with the drag")
+        }
+      }
+      println(
+        "A million orders, selection, reversal, count change and native scrolling passed",
+      )
+      return
+    }
+    if @env.args().contains("inventory") {
+      let mut tree = layout(serial, "Open")
+      for
+        (label, next) in [
+          ("Open", "Part 0"),
+          ("Part 1", "Part 0"),
+          ("Part 0", "Keep"),
+          ("Keep", "Part 0"),
+          ("Part 0", "Remove part 0?"),
+          ("Remove", "Part 0"),
+        ] {
+        let (x, y) = center(tree, label)
+        ignore(adb(serial, ["shell", "input", "tap", x, y]))
+        tree = layout(serial, next)
+        println("Tapped " + label + " → " + next)
+      }
+      ignore(adb(serial, ["shell", "input", "keyevent", "KEYCODE_BACK"]))
+      ignore(center(layout(serial, "Events: part-0"), "Events: part-0"))
+      println("One accepted inventory event")
+      let (x, y) = center(layout(serial, "Open"), "Search", editable=true)
+      ignore(adb(serial, ["shell", "input", "tap", x, y]))
+      ignore(adb(serial, ["shell", "input", "text", "1234"]))
+      ignore(layout(serial, "Events: query=1234"))
+      ignore(adb(serial, ["shell", "input", "keyevent", "KEYCODE_DPAD_LEFT"]))
+      ignore(adb(serial, ["shell", "input", "keyevent", "KEYCODE_DEL"]))
+      ignore(adb(serial, ["shell", "input", "text", "5"]))
+      ignore(layout(serial, "Events: query=1254"))
+      println("Controlled input retained selection across revisions")
+      return
+    }
+    let (x, y) = center(layout(serial, "History"), "Log 10 pages")
+    let tap = ["shell", "input", "tap", x, y]
+    ignore(adb(serial, tap))
+    let first = layout(serial, "33%")
+    ignore(center(first, "20 pages to your goal"))
+    ignore(adb(serial, tap))
+    ignore(adb(serial, tap))
+    let done = layout(serial, "100%")
+    ignore(center(done, "Goal reached"))
+    guard !done.contains("text=\"33%\"") && !done.contains("text=\"66%\"") else {
+      fail("Stale progress after repeated taps")
+    }
+    let (undo_x, undo_y) = center(done, "Undo")
+    ignore(adb(serial, ["shell", "input", "tap", undo_x, undo_y]))
+    let undone = layout(serial, "66%")
+    ignore(center(undone, "10 pages to your goal"))
+    guard !undone.contains("text=\"100%\"") else {
+      fail("Stale progress after undo")
+    }
+    println("Repeated logging and undo → 33%, 100%, 66%")
+    let mut short = undone
+    for
+      (label, expected) in [
+        ("History", "2 entries"),
+        ("Undo last entry", "1 entry"),
+        ("Entry 1", "Entry 1 bookmarked"),
+        ("Undo last entry", "No entries yet"),
+      ] {
+      let (x, y) = center(short, label)
+      ignore(adb(serial, ["shell", "input", "tap", x, y]))
+      short = layout(serial, expected)
+      println("Tapped " + label + " → " + expected)
+    }
+    guard !short.contains("text=\"Entry 1\"") else { fail("Stale final entry") }
+    ignore(adb(serial, launch))
+    let mut xml = layout(serial, "History")
+    for
+      (label, expected) in [
+        ("History", "Try 3,000 sample entries"),
+        ("Try 3,000 sample entries", "3000 entries"),
+        ("Entry 2999", "Entry 2999 bookmarked"),
+        ("Entry 2999", "3000 entries"),
+        ("Entry 3000", "Entry 3000 bookmarked"),
+        ("Undo last entry", "2999 entries"),
+      ] {
+      let (x, y) = center(xml, label)
+      ignore(adb(serial, ["shell", "input", "tap", x, y]))
+      xml = layout(serial, expected)
+      println("Tapped " + label + " → " + expected)
+    }
+    ignore(center(xml, "Entry 2999"))
+    guard !xml.contains("text=\"Entry 3000\"") else {
+      fail("Removed entry still visible")
+    }
+  })
+}

@@ -1,0 +1,55 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/process" @shell,
+  "moonbitlang/core/env",
+}
+----
+
+///|
+async fn sim(args : Array[String]) -> String {
+  let result = @shell.Cmd("xcrun", ["simctl"] + args, accepted_exit_code=code => {
+    code == 0
+  }).run(stdout=Collect)
+  result.stdout_text().trim().to_owned()
+}
+
+///|
+// Run after build-reading.mbtx, with one booted phone simulator. Use
+// DENGUI_SIMULATOR_UDID when several devices are running.
+async fn main {
+  let device = @env.get_env_var("DENGUI_SIMULATOR_UDID").unwrap_or("booted")
+  let app = "org.moonbit.dengui.reading"
+  ignore(sim(["install", device, "dist/ios-reading/reading.app"]))
+  let process = sim([
+    "launch", "--terminate-running-process", device, app, "--sample-history", "--trace-rows",
+  ])
+  guard process.split(": ").map(s => s.to_owned()).to_array() is [_, pid] else {
+    fail("Unexpected simulator response " + process)
+  }
+  // Wait for presentation and list prefetch. Scope logs to this launch.
+  @async.sleep(3000)
+  ignore(sim(["io", device, "screenshot", "dist/ios-reading/history.png"]))
+  let logs = sim([
+    "spawn", device, "log", "show", "--style", "compact", "--last", "1m", "--predicate",
+    "process == \"reading\" AND eventMessage CONTAINS \"DengRows\"",
+  ])
+  let mut pages = 0
+  let mut first = false
+  for line in logs.split("\n") {
+    if line.contains("reading[" + pid + ":") &&
+      line.contains("DengRows offset=") {
+      pages += 1
+      if line.contains("offset=0 limit=16 generation=2") {
+        first = true
+      }
+    }
+  }
+  // Allow more than one page on tall phones and other simulator versions.
+  guard first && pages <= 4 else {
+    fail(
+      "Expected 1–4 initial pages including the first, observed \{pages}, first=\{first}",
+    )
+  }
+  println("History opened with \{pages} page request(s) for 3,000 rows")
+}

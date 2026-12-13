@@ -15,18 +15,20 @@ enum JSONValue: Codable, Equatable, Sendable {
 
   init(from decoder: Decoder) throws {
     let container = try decoder.singleValueContainer()
+    // UI slices contain mostly labels, tags and nested objects. Each missed
+    // type probe throws, including the full coding path for deep items.
     if container.decodeNil() {
       self = .null
-    } else if let b = try? container.decode(Bool.self) {
-      self = .bool(b)
-    } else if let n = try? container.decode(Double.self) {
-      self = .number(n)
     } else if let s = try? container.decode(String.self) {
       self = .string(s)
-    } else if let a = try? container.decode([JSONValue].self) {
-      self = .array(a)
+    } else if let n = try? container.decode(Double.self) {
+      self = .number(n)
     } else if let o = try? container.decode([String: JSONValue].self) {
       self = .object(o)
+    } else if let b = try? container.decode(Bool.self) {
+      self = .bool(b)
+    } else if let a = try? container.decode([JSONValue].self) {
+      self = .array(a)
     } else {
       throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
     }
@@ -89,13 +91,38 @@ struct EffectRequestModel: Decodable, Sendable {
   }
 }
 
+// One instance per core, created on the first worker that needs it.
+// Swift's lazy var alone does not synchronize concurrent first accesses.
+final class DengResource<Value: Sendable>: @unchecked Sendable {
+  private let lock = NSLock()
+  private let create: @Sendable () -> Value
+  private var cached: Value?
+
+  init(_ create: @escaping @Sendable () -> Value) {
+    self.create = create
+  }
+
+  var initialized: Bool { lock.withLock { cached != nil } }
+
+  var value: Value {
+    lock.withLock {
+      if let cached { return cached }
+      let result = create()
+      cached = result
+      return result
+    }
+  }
+}
+
 final class EffectRuntime: @unchecked Sendable {
   typealias Handler = @Sendable (JSONValue) async -> JSONValue
 
   private let lock = NSLock()
   private var handlers: [String: Handler] = [:]
-  let sqlite: SQLiteStore
-  let session: URLSession
+  let database: DengResource<SQLiteStore>
+  let network: DengResource<URLSession>
+  var sqlite: SQLiteStore { database.value }
+  var session: URLSession { network.value }
   weak var subscriptionRuntime: SubscriptionRuntime?
 
   static func makeSharedSession() -> URLSession {
@@ -106,9 +133,13 @@ final class EffectRuntime: @unchecked Sendable {
     return URLSession(configuration: config)
   }
 
-  init(sqlite: SQLiteStore = SQLiteStore(), session: URLSession? = nil) {
-    self.sqlite = sqlite
-    self.session = session ?? Self.makeSharedSession()
+  convenience init(sqlite: SQLiteStore? = nil, session: URLSession? = nil) {
+    self.init(sqlite: sqlite, network: DengResource { session ?? Self.makeSharedSession() })
+  }
+
+  init(sqlite: SQLiteStore? = nil, network: DengResource<URLSession>) {
+    self.database = DengResource { sqlite ?? SQLiteStore() }
+    self.network = network
     registerBuiltins()
   }
 
@@ -183,7 +214,7 @@ final class EffectRuntime: @unchecked Sendable {
       return .object(["ok": .bool(true)])
     }
 
-    register(kind: "http.request") { [session] payload in
+    register(kind: "http.request") { [network] payload in
       guard let urlText = payload["url"]?.stringValue,
             let url = URL(string: urlText) else {
         return .object(["ok": .bool(false), "error": .string("invalid url")])
@@ -199,7 +230,7 @@ final class EffectRuntime: @unchecked Sendable {
         request.httpBody = body.data(using: .utf8)
       }
       do {
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await network.value.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let text = String(data: data, encoding: .utf8) ?? ""
         return .object([
@@ -212,7 +243,7 @@ final class EffectRuntime: @unchecked Sendable {
       }
     }
 
-    register(kind: "db.batch") { [sqlite] payload in
+    register(kind: "db.batch") { [database] payload in
       guard let rawStmts = payload["statements"]?.arrayValue else {
         return .object(["ok": .bool(false), "error": .string("missing statements")])
       }
@@ -223,10 +254,10 @@ final class EffectRuntime: @unchecked Sendable {
         }
         stmts.append((sql, item["params"]?.arrayValue ?? []))
       }
-      return await sqlite.batch(statements: stmts)
+      return await database.value.batch(statements: stmts)
     }
 
-    register(kind: "db.migrate") { [sqlite] payload in
+    register(kind: "db.migrate") { [database] payload in
       guard let rawMigs = payload["migrations"]?.arrayValue else {
         return .object(["ok": .bool(false), "error": .string("missing migrations")])
       }
@@ -245,7 +276,7 @@ final class EffectRuntime: @unchecked Sendable {
         }
         migrations.append((Int32(verNum), stmts))
       }
-      return await sqlite.migrate(migrations: migrations)
+      return await database.value.migrate(migrations: migrations)
     }
 
     register(kind: "file.stat") { payload in
@@ -295,7 +326,7 @@ final class EffectRuntime: @unchecked Sendable {
       }
     }
 
-    register(kind: "http.upload") { [session] payload in
+    register(kind: "http.upload") { [network] payload in
       guard let urlText = payload["url"]?.stringValue,
             let url = URL(string: urlText),
             let filePath = payload["file_path"]?.stringValue else {
@@ -309,7 +340,7 @@ final class EffectRuntime: @unchecked Sendable {
         }
       }
       do {
-        let (data, response) = try await session.upload(for: request, fromFile: URL(fileURLWithPath: filePath))
+        let (data, response) = try await network.value.upload(for: request, fromFile: URL(fileURLWithPath: filePath))
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let text = String(data: data, encoding: .utf8) ?? ""
         return .object([
@@ -322,7 +353,7 @@ final class EffectRuntime: @unchecked Sendable {
       }
     }
 
-    register(kind: "http.download") { [session] payload in
+    register(kind: "http.download") { [network] payload in
       guard let urlText = payload["url"]?.stringValue,
             let url = URL(string: urlText),
             let destPath = payload["dest_path"]?.stringValue else {
@@ -335,7 +366,7 @@ final class EffectRuntime: @unchecked Sendable {
         }
       }
       do {
-        let (tmpURL, response) = try await session.download(for: request)
+        let (tmpURL, response) = try await network.value.download(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
           return .object(["ok": .bool(false), "status": .number(Double(status)), "error": .string("http error \(status)")])
@@ -352,20 +383,20 @@ final class EffectRuntime: @unchecked Sendable {
       }
     }
 
-    register(kind: "db.exec") { [sqlite] payload in
+    register(kind: "db.exec") { [database] payload in
       guard let sql = payload["sql"]?.stringValue else {
         return .object(["ok": .bool(false), "error": .string("missing sql")])
       }
       let params = payload["params"]?.arrayValue ?? []
-      return await sqlite.exec(sql: sql, params: params)
+      return await database.value.exec(sql: sql, params: params)
     }
 
-    register(kind: "db.query") { [sqlite] payload in
+    register(kind: "db.query") { [database] payload in
       guard let sql = payload["sql"]?.stringValue else {
         return .object(["ok": .bool(false), "error": .string("missing sql")])
       }
       let params = payload["params"]?.arrayValue ?? []
-      return await sqlite.query(sql: sql, params: params)
+      return await database.value.query(sql: sql, params: params)
     }
 
     register(kind: "ws.send") { [weak self] payload in

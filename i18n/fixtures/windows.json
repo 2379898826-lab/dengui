@@ -1,0 +1,25 @@
+{
+  "expect": {"enabled": ["message", "login"], "min_size": {"login": [72,44]}},
+  "cases": [
+    {
+      "name": "english-fallback", "target": "web", "width": 920, "height": 520,
+      "locale": "fr-CA", "safe_area": [0,56,22,16],
+      "expect": {"screen": "en", "left_of": [["message", "login"]]}
+    },
+    {
+      "name": "arabic", "target": "web", "width": 920, "height": 520,
+      "locale": "ar-EG", "rtl": true, "safe_area": [0,56,22,16],
+      "expect": {"screen": "ar", "left_of": [["login", "message"]]}
+    },
+    {
+      "name": "chinese", "target": "web", "width": 320, "height": 720,
+      "locale": "zh-Hans-CN", "dark": true, "font_scale": 1.5,
+      "expect": {"screen": "zh-Hans", "above": [["message", "login"]]}
+    },
+    {
+      "name": "japanese", "target": "web", "width": 390, "height": 640,
+      "locale": "ja-JP", "taps": ["message"],
+      "expect": {"screen": "ja", "above": [["message", "login"]]}
+    }
+  ]
+}

@@ -1,0 +1,250 @@
+[
+  {
+    "motion": {
+      "ms": 220,
+      "curve": "EaseOut",
+      "fade": true,
+      "rise": 6,
+      "scale": 100
+    },
+    "samples": [
+      {
+        "elapsed": 0,
+        "frame": {
+          "progress": 0,
+          "opacity": 0,
+          "offset_y": 6,
+          "scale": 1
+        }
+      },
+      {
+        "elapsed": 55,
+        "frame": {
+          "progress": 0.37813813084529974,
+          "opacity": 0.37813813084529974,
+          "offset_y": 3.7311712149282013,
+          "scale": 1
+        }
+      },
+      {
+        "elapsed": 110,
+        "frame": {
+          "progress": 0.6846431872768299,
+          "opacity": 0.6846431872768299,
+          "offset_y": 1.8921408763390204,
+          "scale": 1
+        }
+      },
+      {
+        "elapsed": 165,
+        "frame": {
+          "progress": 0.9065353493204038,
+          "opacity": 0.9065353493204038,
+          "offset_y": 0.5607879040775772,
+          "scale": 1
+        }
+      },
+      {
+        "elapsed": 220,
+        "frame": {
+          "progress": 1,
+          "opacity": 1,
+          "offset_y": 0,
+          "scale": 1
+        }
+      }
+    ],
+    "burst": {
+      "progress": 1,
+      "opacity": 1,
+      "offset_y": 0,
+      "scale": 1
+    }
+  },
+  {
+    "motion": {
+      "ms": 180,
+      "curve": "EaseInOut",
+      "fade": true,
+      "rise": 0,
+      "scale": 97
+    },
+    "samples": [
+      {
+        "elapsed": 0,
+        "frame": {
+          "progress": 0,
+          "opacity": 0,
+          "offset_y": 0,
+          "scale": 0.97
+        }
+      },
+      {
+        "elapsed": 45,
+        "frame": {
+          "progress": 0.12916193110117866,
+          "opacity": 0.12916193110117866,
+          "offset_y": 0,
+          "scale": 0.9738748579330353
+        }
+      },
+      {
+        "elapsed": 90,
+        "frame": {
+          "progress": 0.499999999825377,
+          "opacity": 0.499999999825377,
+          "offset_y": 0,
+          "scale": 0.9849999999947613
+        }
+      },
+      {
+        "elapsed": 135,
+        "frame": {
+          "progress": 0.8708380688988213,
+          "opacity": 0.8708380688988213,
+          "offset_y": 0,
+          "scale": 0.9961251420669647
+        }
+      },
+      {
+        "elapsed": 180,
+        "frame": {
+          "progress": 1,
+          "opacity": 1,
+          "offset_y": 0,
+          "scale": 1
+        }
+      }
+    ],
+    "burst": {
+      "progress": 1,
+      "opacity": 1,
+      "offset_y": 0,
+      "scale": 1
+    }
+  },
+  {
+    "motion": {
+      "ms": 200,
+      "curve": "Linear",
+      "fade": false,
+      "rise": -12,
+      "scale": 120
+    },
+    "samples": [
+      {
+        "elapsed": 0,
+        "frame": {
+          "progress": 0,
+          "opacity": 1,
+          "offset_y": -12,
+          "scale": 1.2
+        }
+      },
+      {
+        "elapsed": 50,
+        "frame": {
+          "progress": 0.25,
+          "opacity": 1,
+          "offset_y": -9,
+          "scale": 1.15
+        }
+      },
+      {
+        "elapsed": 100,
+        "frame": {
+          "progress": 0.5,
+          "opacity": 1,
+          "offset_y": -6,
+          "scale": 1.1
+        }
+      },
+      {
+        "elapsed": 150,
+        "frame": {
+          "progress": 0.75,
+          "opacity": 1,
+          "offset_y": -3,
+          "scale": 1.05
+        }
+      },
+      {
+        "elapsed": 200,
+        "frame": {
+          "progress": 1,
+          "opacity": 1,
+          "offset_y": 0,
+          "scale": 1
+        }
+      }
+    ],
+    "burst": {
+      "progress": 1,
+      "opacity": 1,
+      "offset_y": 0,
+      "scale": 1
+    }
+  },
+  {
+    "motion": {
+      "ms": 0,
+      "curve": "EaseOut",
+      "fade": true,
+      "rise": 4,
+      "scale": 100
+    },
+    "samples": [
+      {
+        "elapsed": 0,
+        "frame": {
+          "progress": 1,
+          "opacity": 1,
+          "offset_y": 0,
+          "scale": 1
+        }
+      },
+      {
+        "elapsed": 0,
+        "frame": {
+          "progress": 1,
+          "opacity": 1,
+          "offset_y": 0,
+          "scale": 1
+        }
+      },
+      {
+        "elapsed": 0,
+        "frame": {
+          "progress": 1,
+          "opacity": 1,
+          "offset_y": 0,
+          "scale": 1
+        }
+      },
+      {
+        "elapsed": 0,
+        "frame": {
+          "progress": 1,
+          "opacity": 1,
+          "offset_y": 0,
+          "scale": 1
+        }
+      },
+      {
+        "elapsed": 0,
+        "frame": {
+          "progress": 1,
+          "opacity": 1,
+          "offset_y": 0,
+          "scale": 1
+        }
+      }
+    ],
+    "burst": {
+      "progress": 1,
+      "opacity": 1,
+      "offset_y": 0,
+      "scale": 1
+    }
+  }
+]

@@ -41,6 +41,79 @@ jobs:
       - name: Run JS tests
         run: moon test --target js --deny-warn
 
+      - name: Run Wasm-GC tests
+        run: moon test --target wasm-gc --deny-warn
+
+      - name: Check native selector, page and bridge samples
+        run: |
+          moon check --deny-warn benchmarks/core/report.mbtx
+          moon test --deny-warn benchmarks/core/report.mbtx
+          moon run benchmarks/core/report.mbtx docs/benchmarks/2026-12-13-core.json
+
+      - name: Validate browser order series and terminal row checks
+        run: |
+          moon check --deny-warn benchmarks/web-orders/compare.mbtx
+          moon test --deny-warn benchmarks/web-orders/compare.mbtx
+          moon run benchmarks/web-orders/compare.mbtx verify docs/benchmarks/2026-12-13-web-link.json
+          moon run benchmarks/web-orders/compare.mbtx verify docs/benchmarks/2026-12-13-web-retain.json
+          moon run benchmarks/web-orders/compare.mbtx verify docs/benchmarks/2026-12-13-web-window.json
+          moon run benchmarks/web-orders/compare.mbtx verify docs/benchmarks/2026-12-13-web-transfer.json
+          moon run benchmarks/web-orders/compare.mbtx verify docs/benchmarks/2026-12-13-web-orders.json
+          moon run benchmarks/web-orders/compare.mbtx verify docs/benchmarks/2026-12-13-web-orders-window.json
+          moon run benchmarks/web-orders/compare.mbtx verify docs/benchmarks/2026-12-13-web-focus.json
+          moon run benchmarks/web-orders/compare.mbtx verify docs/benchmarks/2026-12-13-web-orders-focus.json
+
+      - name: Validate Android orders and startup measurement protocols
+        run: |
+          moon check --deny-warn benchmarks/android-orders/compare.mbtx
+          moon test --deny-warn benchmarks/android-orders/compare.mbtx
+          moon run benchmarks/android-orders/compare.mbtx verify \
+            docs/benchmarks/2026-12-13-android-orders.json \
+            docs/benchmarks/2026-12-13-android-rows.json \
+            docs/benchmarks/2026-12-13-android-rows-reversed.json \
+            docs/benchmarks/2026-12-13-android-startup.json
+
+      - name: Validate iOS launch series and recompute percentiles
+        run: |
+          moon check --deny-warn benchmarks/ios-orders/launch.mbtx
+          moon test --deny-warn benchmarks/ios-orders/launch.mbtx
+          moon run benchmarks/ios-orders/launch.mbtx verify docs/benchmarks/2026-12-13-ios-orders.json
+          moon run benchmarks/ios-orders/launch.mbtx verify docs/benchmarks/2026-12-13-ios-orders-preload.json
+
+      - name: Verify native Reader traces and recompute percentiles
+        run: |
+          moon check --deny-warn hosts/reading-frames.mbtx
+          moon test --deny-warn hosts/reading-frames.mbtx
+          moon run hosts/reading-frames.mbtx verify \
+            docs/benchmarks/2026-12-13-ios-baseline.json \
+            docs/benchmarks/2026-12-13-ios-trial.json \
+            docs/benchmarks/2026-12-13-ios-reader.json \
+            docs/benchmarks/2026-12-13-ios-demand.json \
+            docs/benchmarks/2026-12-13-ios-shared.json \
+            docs/benchmarks/2026-12-13-ios-motion.json \
+            docs/benchmarks/2026-12-13-ios-reuse.json \
+            docs/benchmarks/2026-12-13-ios-resolved.json \
+            docs/benchmarks/2026-12-13-macos-shared.json \
+            docs/benchmarks/2026-12-13-macos-decode.json \
+            docs/benchmarks/2026-12-13-macos-motion.json \
+            docs/benchmarks/2026-12-13-macos-reuse.json \
+            docs/benchmarks/2026-12-13-macos-resolved.json \
+            docs/benchmarks/2026-12-13-android-reader.json \
+            docs/benchmarks/2026-12-13-android-demand.json \
+            docs/benchmarks/2026-12-13-android-motion-a1.json \
+            docs/benchmarks/2026-12-13-android-motion-b1.json \
+            docs/benchmarks/2026-12-13-android-motion-b2.json \
+            docs/benchmarks/2026-12-13-android-motion-a2.json \
+            docs/benchmarks/2026-12-13-android-phases-a1.json \
+            docs/benchmarks/2026-12-13-android-phases-b1.json \
+            docs/benchmarks/2026-12-13-android-phases-b2.json \
+            docs/benchmarks/2026-12-13-android-phases-a2.json \
+            docs/benchmarks/2026-12-13-android-keyed.json
+          for variant in a b; do
+            moon run hosts/reading-frames.mbtx pool \
+              docs/benchmarks/2026-12-13-android-variant-${variant}?.json
+          done
+
       - name: Generate package coverage reports
         run: |
           set -euo pipefail
@@ -54,6 +127,9 @@ jobs:
           moon coverage report --format cobertura -p dengui/codegen -o coverage/coverage-codegen.xml
           moon coverage report --format cobertura -p dengui/tokens -o coverage/coverage-tokens.xml
           moon coverage report --format cobertura -p dengui/i18n -o coverage/coverage-i18n.xml
+          moon coverage report --format cobertura -p dengui/ui -o coverage/coverage-ui.xml
+          moon coverage report --format cobertura -p dengui/ui/rows -o coverage/coverage-ui-rows.xml
+          moon coverage report --format cobertura -p dengui/ui/driver -o coverage/coverage-ui-driver.xml
           moon coverage report --format cobertura -p dengui/demos/todo -o coverage/coverage-todo.xml
           moon coverage report --format cobertura -p dengui/demos/chat_realtime -o coverage/coverage-chat-realtime.xml
 
@@ -74,6 +150,9 @@ jobs:
           moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label codegen coverage/coverage-codegen.xml
           moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label tokens coverage/coverage-tokens.xml
           moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label i18n coverage/coverage-i18n.xml
+          moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label ui coverage/coverage-ui.xml
+          moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label ui/rows coverage/coverage-ui-rows.xml
+          moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label ui/driver coverage/coverage-ui-driver.xml
           moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label todo coverage/coverage-todo.xml
           moon run -q --target native scripts/cmd/coverage_gate --min 0.80 --label chat_realtime coverage/coverage-chat-realtime.xml
 
@@ -119,12 +198,44 @@ jobs:
             exit 1
           fi
 
+      - name: Scaffold an external app and drive its headless and Web UIs
+        run: |
+          npm install --prefix "$RUNNER_TEMP/dengui-tools" --ignore-scripts --no-package-lock --no-audit --no-fund esbuild@0.28.2
+          export DENGUI_ESBUILD="$RUNNER_TEMP/dengui-tools/node_modules/.bin/esbuild"
+          moon check --deny-warn scripts/test-project.mbtx
+          moon run scripts/test-project.mbtx web
+          moon run --target native scripts/cmd/dengui -- verify --project demos/reading \
+            --matrix demos/reading/accessibility.windows.json --out "$RUNNER_TEMP/text-size"
+
       - name: Web host build & conformance suite
         run: |
           set -euo pipefail
           ./hosts/web/build.sh demos/todo/app
           ./hosts/web/build.sh demos/chat_realtime/app
-          node hosts/web/conformance.test.mjs ./dist/web/todo/bundle.js
+          node hosts/web/conformance.test.mjs ./dist/web/todo/bundle.js ./dist/web/chat/bundle.js
+          moon run hosts/web/build-reading.mbtx
+          moon run hosts/web/test-reading.mbtx
+          moon run hosts/web/gui-bench.mbtx
+          moon run hosts/web/gui-bench.mbtx live
+          moon run hosts/web/gui-bench.mbtx app
+          moon run hosts/web/gui-bench.mbtx app defer-rows
+          moon run hosts/web/gui-bench.mbtx feed
+          moon run hosts/web/gui-bench.mbtx large
+          moon run hosts/web/gui-bench.mbtx heights
+
+      - name: Save dashboard, list and live update measurements
+        uses: actions/upload-artifact@v4
+        with:
+          name: dengui-browser-benchmarks
+          if-no-files-found: error
+          path: |
+            dist/web/gui-bench.json
+            dist/web/gui-live.json
+            dist/web/gui-app.json
+            dist/web/gui-app-auto.json
+            dist/web/gui-feed.json
+            dist/web/gui-large.json
+            dist/web/gui-heights.json
 
   apple-native-gate:
     name: Apple Swift 6, iOS XCFramework, ASan & Smoke Gate
@@ -173,11 +284,91 @@ jobs:
           ./hosts/macos/build.sh
           moon run -q --target native scripts/cmd/agent_smoke
 
-      - name: Build iOS Simulator Todo & Madolumo Chat apps
+      - name: Build a generated MoonBit project for macOS and the iOS simulator
+        run: moon run scripts/test-project.mbtx macos ios
+
+      - name: Build and verify the macOS Reading Journal
+        run: |
+          set -euo pipefail
+          moon run hosts/macos/build-reading.mbtx
+          app="dist/mac/Reading Journal.app"
+          test -x "$app/Contents/MacOS/reading"
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --strict "$app"
+          moon run hosts/macos/build-reading.mbtx frames
+          test -x "dist/mac-frames/Reading Journal.app/Contents/MacOS/reading"
+
+      - name: Build iOS Simulator Todo, Madolumo Chat and Reading apps
         run: |
           set -euo pipefail
           ./hosts/ios/build-sim.sh
           ./hosts/ios/build-chat-sim.sh
+          moon run hosts/ios/build-reading.mbtx
+          test -x dist/ios-reading/reading.app/reading
+          moon run hosts/ios/build-reading.mbtx frames
+          test -x dist/ios-frames/reading.app/reading
+
+      - name: Build iOS Simulator Madolumo Register app
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+        run: |
+          set -euo pipefail
+          ./hosts/ios/build-madolumo-register-sim.sh
+          test -x dist/ios-madolumo-register/MadolumoRegister.app/MadolumoRegister
 
       - name: Run 10k-cycle ASan C-FFI UTF-16 audit
         run: ./scripts/verify_ffi_asan.sh
+
+  android-register-gate:
+    name: Android Madolumo Register APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;35.0.0" "ndk;27.2.12479018"
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Update MoonBit registry
+        run: moon update
+
+      - name: Build Android Reading and test host conformance
+        run: |
+          set -euo pipefail
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" \
+            ./hosts/android/build.sh --entry demos/reading/app --abi arm64-v8a build
+          unzip -t dist/android/reading.apk lib/arm64-v8a/libdeng_core.so
+          DENGUI_ANDROID_EXAMPLE=reading ABI=arm64-v8a \
+            _build/gradle-dist/gradle-8.13/bin/gradle -p hosts/android --no-daemon \
+              :app:assembleFrames :app:assembleBenchmark :dengui-android:testDebugUnitTest
+          unzip -t hosts/android/app/build/outputs/apk/frames/app-frames.apk lib/arm64-v8a/libdeng_core.so
+          unzip -t hosts/android/app/build/outputs/apk/benchmark/app-benchmark.apk lib/arm64-v8a/libdeng_core.so
+          DENGUI_ANDROID_EXAMPLE=inventory \
+            _build/gradle-dist/gradle-8.13/bin/gradle -p hosts/android --no-daemon :app:assembleDebug
+          unzip -t hosts/android/app/build/outputs/apk/debug/app-debug.apk assets/inventory.json
+
+      - name: Build a generated MoonBit project for Android
+        run: moon run scripts/test-project.mbtx android
+
+      - name: Build Android Madolumo Register app
+        run: |
+          set -euo pipefail
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" \
+            ./hosts/android/build-madolumo-register.sh --abi arm64-v8a build
+          unzip -t dist/android/madolumo-register.apk lib/arm64-v8a/libdeng_core.so
