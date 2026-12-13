@@ -135,7 +135,7 @@ async function exerciseList(summary) {
   await frame();
   const before = inspect().first;
   let maxShift = 0;
-  for (const width of [640,360,320,690,691,768,900,1280]) {
+  for (const width of [640,360,320,460,461,690,691,768,769,900,951,1101,1280]) {
     app.style.width = width+'px';
     await frame();
     await frame();
@@ -144,6 +144,22 @@ async function exerciseList(summary) {
     const header = $('header');
     check(header.scrollWidth <= header.clientWidth,'header overflow at '+width);
     check(header.getBoundingClientRect().right <= app.getBoundingClientRect().right+1,'header clipped at '+width);
+    if (count === 1_000_000 && width === 691) {
+      // The navigation rail and heading have just appeared. Allow for
+      // wider system fonts even on hosts with narrow default digits.
+      header.style.letterSpacing = '0.12em';
+      try {
+        check(header.scrollWidth <= header.clientWidth,'wide text overflow at '+width);
+        const bounds = header.getBoundingClientRect();
+        for (const selector of ['h1','#position','#size','#jump button','#live','#export']) {
+          const box = $(selector).getBoundingClientRect();
+          check(box.width > 0 && box.left >= bounds.left && box.right <= bounds.right,
+            selector+' unavailable at '+width);
+        }
+      } finally {
+        header.style.removeProperty('letter-spacing');
+      }
+    }
     maxShift = Math.max(maxShift, Math.abs(here.y-before.y));
     check(maxShift <= 1,'resize shifted anchor');
   }

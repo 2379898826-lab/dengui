@@ -143,6 +143,13 @@ main { padding:24px; overflow:auto; overflow-anchor:none; scrollbar-width:thin }
   header { padding:0 12px }
   #export { margin-right:12px; width:76px }
 }
+/* Leave room for the seven-digit message count when the sidebar appears. */
+@container (max-width:768px) {
+  #jump:not([hidden]) ~ #live { margin-left:8px }
+  #jump:not([hidden]) ~ #spinner { margin-inline:8px }
+  #jump:not([hidden]) ~ #export { margin-right:0 }
+  #jump:not([hidden]) ~ .avatar { display:none }
+}
 @container (max-width:690px) {
   .shell { grid-template-columns:100%; grid-template-rows:48px 56px minmax(0,1fr) }
   aside { grid-row:auto }
