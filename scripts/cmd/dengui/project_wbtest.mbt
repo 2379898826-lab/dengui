@@ -218,6 +218,27 @@ async test "publishing checks every collision before renaming any output" {
 }
 
 ///|
+async test "Android prefers the pinned Gradle and skips incompatible runner defaults" {
+  let sdk = @fs.tmpdir(prefix="dengui-gradle-test")
+  defer @fs.remove(sdk, recursive=true)
+  let path = sdk + "/system"
+  let home = Some(path)
+  @fs.mkdir(path + "/bin", recursive=true)
+  @fs.mkdir(path + "/lib")
+  @fs.write_text(path + "/bin/gradle", "")
+  @fs.write_text(path + "/lib/gradle-launcher-9.9.3.jar", "")
+  @test.assert_raise_async(() => gradle_executable(sdk, home~, offline=true))
+  let pinned = sdk + "/_build/gradle-dist/gradle-8.13/bin"
+  @fs.mkdir(pinned, recursive=true)
+  @fs.write_text(pinned + "/gradle", "")
+  assert_eq(gradle_executable(sdk, home~, offline=true), pinned + "/gradle")
+  @fs.write_text(path + "/lib/gradle-launcher-8.13.jar", "")
+  assert_eq(gradle_executable(sdk, home~, offline=true), pinned + "/gradle")
+  @fs.remove(pinned + "/gradle")
+  assert_eq(gradle_executable(sdk, home~, offline=true), path + "/bin/gradle")
+}
+
+///|
 test "Android compatibility requires every ELF LOAD segment to be aligned" {
   let header = "  LOAD  0x000000  0x000000  R E 0x4000\n"
   assert_true(android_loads_aligned(header + "  LOAD 0x00 RW 0x10000\n"))

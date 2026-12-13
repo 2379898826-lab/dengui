@@ -485,10 +485,11 @@ iPhone and all four on iPad. See the [Apple property list keys](https://develope
 
 The Android default is `arm64-v8a`. Use `--abi arm64-v8a,x86_64` for both
 architectures. Install Android Build Tools 35 or newer. Set `ANDROID_HOME`
-and optionally `ANDROID_NDK_HOME`. The
-builder reuses the checkout's Gradle 8.13 distribution or fetches it with a
-SHA-256 check. Set `GRADLE_HOME` to supply a local distribution. Set
-`DENGUI_GRADLE_OFFLINE=1` to use Gradle's dependency cache once installed.
+and optionally `ANDROID_NDK_HOME`. The builder first uses the checkout's
+Gradle 8.13 distribution. If absent, it looks for Gradle 8.13 under
+`GRADLE_HOME` and ignores other versions. Otherwise it downloads the pinned
+distribution and checks its SHA-256. Set `DENGUI_GRADLE_OFFLINE=1` to
+require an installed distribution and use Gradle's dependency cache.
 Store distribution also requires your own platform signing and packaging.
 
 The linker targets both 4 KiB and 16 KiB Android devices. Before publishing,

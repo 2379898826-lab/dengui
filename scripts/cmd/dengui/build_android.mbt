@@ -52,20 +52,28 @@ async fn android_home() -> String {
 }
 
 ///|
-async fn gradle_executable(sdk : String) -> String {
-  if @env.get_env_var("GRADLE_HOME") is Some(home) && home != "" {
-    let bin = home + "/bin/gradle"
-    require(@fs.exists(bin), "missing " + bin)
-    return bin
-  }
+async fn gradle_executable(
+  sdk : String,
+  home~ : String? = @env.get_env_var("GRADLE_HOME"),
+  offline~ : Bool = @env.get_env_var("DENGUI_GRADLE_OFFLINE") == Some("1"),
+) -> String {
   let dir = sdk + "/_build/gradle-dist"
   let bin = dir + "/gradle-8.13/bin/gradle"
   if @fs.exists(bin) {
     return bin
   }
+  // Hosted runners may set GRADLE_HOME to an incompatible system Gradle.
+  // Match the distribution pinned by the Android host before using it.
+  if home is Some(path) &&
+    path != "" &&
+    @fs.exists(path + "/lib/gradle-launcher-8.13.jar") &&
+    @fs.exists(path + "/bin/gradle") {
+    return path + "/bin/gradle"
+  }
   require(
-    @env.get_env_var("DENGUI_GRADLE_OFFLINE") != Some("1"),
-    "Offline Gradle requested. Set GRADLE_HOME or provision " + bin,
+    !offline,
+    "Offline build requires Gradle 8.13. Set GRADLE_HOME to that distribution or provision " +
+    bin,
   )
   @fs.mkdir(dir, recursive=true, allow_existing=true)
   let zip = dir + "/gradle-8.13-bin.zip"
