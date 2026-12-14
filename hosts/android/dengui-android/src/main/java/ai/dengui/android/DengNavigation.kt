@@ -149,7 +149,7 @@ private fun DengNavigation(
   val custom = @Composable { modifier: Modifier ->
     if (tree != null) {
       val items = routes.section.items
-      DengComposition(tree, { (items[it] as DengUiItem.Row).title.resolve(resolveText) }, modifier) { slot ->
+      DengComposition(tree, items, resolveText, trigger, modifier, routes.spec) { slot ->
         val item = items[slot]
         val button = (item as? DengUiItem.Button)?.button
         if (button != null && routes.spec.destinations?.contains(button.id) == true) {

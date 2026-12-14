@@ -1597,9 +1597,7 @@ private fun DengSemanticSectionView(
     val isStandaloneButtonSection = section.items.size == 1 &&
       section.items[0] is DengUiItem.Button
     if (section.composition != null) {
-      DengComposition(section.composition, { slot ->
-        (section.items[slot] as DengUiItem.Row).title.resolve(resolveText)
-      }) { slot ->
+      DengComposition(section.composition, section.items, resolveText, onTrigger) { slot ->
         val item = section.items[slot]
         item.WithItemKey(slot) {
           DengSemanticItemView(item, resolveText, avatarContent, onTrigger = onTrigger)

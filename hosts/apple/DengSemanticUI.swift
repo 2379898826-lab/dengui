@@ -645,13 +645,21 @@ struct DengNode: Codable, Equatable, Sendable {
   let background, border: Paint?
   let typography: Typography?
   let image: Asset?
+  struct Control: Codable, Equatable, Sendable {
+    let style: String
+    let vertical: Bool
+  }
+  let control: Control?
+  let caption: DengUiText?
 
   func valid(for items: [DengUiItem]) -> Bool {
     var next = 0
     var count = 0
-    func visit(_ node: DengNode, depth: Int) -> Bool {
+    func visit(_ node: DengNode, depth: Int, passive: Bool = false) -> Bool {
       count += 1
       guard count <= 512, depth <= 32,
+            node.control == nil || (node.kind == "item" && !passive),
+            (node.caption != nil) == (passive && (node.kind == "text" || node.kind == "image")),
             ["start", "center", "end", "stretch"].contains(node.align),
             [node.width, node.height, node.below].allSatisfy({ (0...8192).contains($0) }),
             [node.gap, node.pad_x, node.pad_y, node.radius].allSatisfy({ (0...512).contains($0) }),
@@ -666,16 +674,29 @@ struct DengNode: Codable, Equatable, Sendable {
       }
       switch node.kind {
       case "row", "column", "overlay":
-        return node.slot == -1 && node.children.allSatisfy { visit($0, depth: depth + 1) }
+        return node.slot == -1 && node.children.allSatisfy { visit($0, depth: depth + 1, passive: passive) }
       case "spacer":
         return node.slot == -1 && node.children.isEmpty
-      case "text", "image", "item":
-        guard node.children.isEmpty, node.slot == next, items.indices.contains(next) else { return false }
-        if node.kind != "item" {
-          guard case .row = items[next] else { return false }
-        }
+      case "text", "image":
+        guard node.children.isEmpty else { return false }
+        if passive { return node.slot == -1 }
+        guard node.slot == next, items.indices.contains(next), case .row = items[next] else { return false }
         next += 1
         return true
+      case "item":
+        guard !passive, node.slot == next, items.indices.contains(next) else { return false }
+        next += 1
+        guard let control = node.control else { return node.children.isEmpty }
+        guard ["automatic", "plain", "outlined", "filled"].contains(control.style) else { return false }
+        let expected: Int
+        switch items[node.slot] {
+        case .button, .toggle: expected = 1
+        case .picker(_, _, _, _, let options) where options.count >= 2: expected = options.count
+        default: return false
+        }
+        guard node.children.count == expected || (node.children.isEmpty && control.style != "automatic")
+        else { return false }
+        return node.children.allSatisfy { visit($0, depth: depth + 1, passive: true) }
       default: return false
       }
     }
@@ -747,12 +768,17 @@ private struct DengNodeView: View {
   let items: [DengUiItem]
   let resolve: (String, [String: String]) -> String
   let render: (DengUiItem) -> AnyView
+  let activate: (DengUiAction) -> Void
+  let selectedRoute: String?
   @Environment(\.colorScheme) private var scheme
   @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
   init(node: DengNode, items: [DengUiItem],
        resolve: @escaping (String, [String: String]) -> String,
+       activate: @escaping (DengUiAction) -> Void, selectedRoute: String? = nil,
        render: @escaping (DengUiItem) -> AnyView) {
+    self.activate = activate
+    self.selectedRoute = selectedRoute
     self.node = node
     self.items = items
     self.resolve = resolve
@@ -765,16 +791,94 @@ private struct DengNodeView: View {
   }
 
   private var label: String {
+    if let caption = node.caption { return caption.resolve(resolve) }
     guard items.indices.contains(node.slot), case .row(_, let text, _, _, _, _, _) = items[node.slot]
     else { return "" }
     return text.resolve(resolve)
   }
 
+  private func child(_ index: Int) -> DengNodeView {
+    DengNodeView(node: node.children[index], items: items, resolve: resolve,
+                 activate: activate, selectedRoute: selectedRoute, render: render)
+  }
+
   private var children: some View {
-    ForEach(node.children.indices, id: \.self) { i in
-      DengNodeView(node: node.children[i], items: items, resolve: resolve, render: render)
+    ForEach(node.children.indices, id: \.self) { i in child(i) }
+  }
+
+  @ViewBuilder private func controlLabel(_ control: DengNode.Control, index: Int,
+                                         title: String, selected: Bool,
+                                         primary: Bool = false, destructive: Bool = false) -> some View {
+    let accent = destructive ? Color.red : Color.accentColor
+    let filled = control.style == "filled" && (primary || selected)
+    let shape = RoundedRectangle(cornerRadius: 12)
+    let background = filled ? accent : accent.opacity(selected ? 0.15 : control.style == "filled" ? 0.08 : 0)
+    Group {
+      if node.children.indices.contains(index) {
+        AnyView(child(index))
+      } else {
+        HStack {
+          if selected { Image(systemName: "checkmark") }
+          Text(verbatim: title)
+        }
+      }
+    }
+    .padding(.horizontal, 12).padding(.vertical, 6)
+    .frame(minWidth: 44, minHeight: 44)
+    .foregroundStyle(filled ? Color.white : accent)
+    .background(background, in: shape)
+    .overlay { shape.strokeBorder(control.style == "outlined" ? accent : Color.clear) }
+    .contentShape(Rectangle())
+  }
+
+  @ViewBuilder private func styledControl(_ control: DengNode.Control) -> some View {
+    switch items[node.slot] {
+    case .button(let button):
+      let selected = selectedRoute == button.id
+      let title = button.label.resolve(resolve)
+      Button { activate(button.action) } label: {
+        controlLabel(control, index: 0, title: title, selected: selected,
+                     primary: true, destructive: button.role == .destructive)
+      }
+      .buttonStyle(.plain).disabled(button.disabled).accessibilityLabel(Text(verbatim: title))
+      .accessibilityAddTraits(selected ? .isSelected : [])
+      .dengControlID(button.id, disabled: button.disabled)
+      .id(button.id)
+    case .toggle(let id, let name, _, let checked, let action):
+      let title = name.resolve(resolve)
+      Button { activate(action) } label: {
+        controlLabel(control, index: 0, title: title, selected: checked)
+      }
+      .buttonStyle(.plain)
+      .accessibilityRepresentation {
+        Toggle(title, isOn: Binding(get: { checked }, set: { if $0 != checked { activate(action) } }))
+      }
+      .dengControlID(id)
+    case .picker(let id, let title, _, let selected, let options):
+      let gap = CGFloat(node.gap)
+      let layout = control.vertical ? AnyLayout(VStackLayout(spacing: gap)) : AnyLayout(HStackLayout(spacing: gap))
+      layout {
+        ForEach(Array(options.enumerated()), id: \.element.value) { i, option in
+          let active = selected == option.value
+          let label = option.label.resolve(resolve)
+          Button {
+            if !active { activate(option.action) }
+          } label: {
+            controlLabel(control, index: i, title: label, selected: active)
+          }
+          .buttonStyle(.plain).accessibilityLabel(Text(verbatim: label))
+          .accessibilityAddTraits(active ? .isSelected : [])
+          .dengControlID(id + ":" + option.value)
+        }
+      }
+      .accessibilityElement(children: .contain)
+      .accessibilityLabel(Text(verbatim: title.resolve(resolve)))
+      .dengControlID(id, takesTap: false)
+    default:
+      EmptyView()
     }
   }
+
 
   @ViewBuilder private var content: some View {
     if let t = node.typography {
@@ -782,7 +886,7 @@ private struct DengNodeView: View {
       let weights: [Font.Weight] = [.ultraLight, .thin, .light, .regular, .medium, .semibold, .bold, .heavy, .black]
       Text(verbatim: label).font(.system(size: size, weight: weights[(t.weight + 50) / 100 - 1]))
         .tracking(t.tracking * scale).lineSpacing(max(0, size * (t.line_height - 1.2)))
-        .foregroundStyle(t.color == nil ? Color.primary : paint(t.color))
+        .foregroundColor(t.color == nil ? nil : paint(t.color))
         .accessibilityAddTraits(t.heading == 0 ? [] : .isHeader)
     } else if let image = node.image {
       Color.clear.aspectRatio(image.ratio, contentMode: .fit)
@@ -791,6 +895,8 @@ private struct DengNodeView: View {
             .aspectRatio(contentMode: image.fit == "cover" ? .fill : .fit)
         }
         .clipped().accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: label))
+    } else if let control = node.control {
+      styledControl(control)
     } else if node.kind == "item" {
       render(items[node.slot])
     } else if node.kind == "spacer" {
@@ -1836,7 +1942,7 @@ struct DengSemanticListView: View {
           .accessibilityAddTraits(.isHeader)
       }
       if let tree = section.checkedComposition {
-        DengNodeView(node: tree, items: section.items, resolve: resolveText) { item in
+        DengNodeView(node: tree, items: section.items, resolve: resolveText, activate: handleAction) { item in
           AnyView(semanticRow(item, palette: palette, motion: motion))
         }
       } else {
@@ -1902,7 +2008,7 @@ struct DengSemanticListView: View {
       ForEach(screen.sections) { section in
         Section {
           if let tree = section.checkedComposition {
-            DengNodeView(node: tree, items: section.items, resolve: resolveText) { item in
+            DengNodeView(node: tree, items: section.items, resolve: resolveText, activate: handleAction) { item in
               AnyView(semanticRow(item, palette: nil, motion: nil))
             }
           } else {
@@ -1991,7 +2097,8 @@ private struct DengNavigationView: View {
 
   @ViewBuilder private var custom: some View {
     if let tree = routes.section.checkedComposition {
-      DengNodeView(node: tree, items: routes.section.items, resolve: resolveText) { item in
+      DengNodeView(node: tree, items: routes.section.items, resolve: resolveText,
+                   activate: { expanded = false; onTrigger($0) }, selectedRoute: routes.spec.selected) { item in
         if case .button(let button) = item, routes.spec.destinations?.contains(button.id) == true {
           return AnyView(destination(button))
         }

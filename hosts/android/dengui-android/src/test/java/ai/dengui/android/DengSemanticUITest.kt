@@ -14,6 +14,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DengSemanticUITest {
+  @Test fun customLabelsKeepTheOriginalControlsAndRequireOneLabelPerOption() {
+    val raw = JSONObject(java.io.File("../../../ui/__snapshot__/control_content.json").readText())
+    val section = DengUiScreen.fromJson(raw).sections.first()
+    val nodes = requireNotNull(section.composition).children
+    assertEquals(4, section.items.size)
+    assertEquals("filled", nodes[0].control?.style)
+    assertTrue((section.items[1] as DengUiItem.Button).button.disabled)
+    assertEquals(DengUiText.Literal("On"), nodes[2].children.single().caption)
+    assertEquals(2, nodes[3].children.size)
+    val tree = raw.getJSONArray("sections").getJSONObject(0).getJSONObject("composition")
+    tree.getJSONArray("children").getJSONObject(3).getJSONArray("children").remove(1)
+    assertTrue(runCatching { DengUiScreen.fromJson(raw) }.isFailure)
+  }
+
   @Test fun customNavigationSeparatesDestinationsFromAccessoryControls() {
     val raw = JSONObject(java.io.File("../../../ui/__snapshot__/navigation_content.json").readText())
     val screen = DengUiScreen.fromJson(raw)

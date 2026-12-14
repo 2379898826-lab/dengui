@@ -41,6 +41,8 @@ priv struct NodeSpec {
   border : UiPaint?
   typography : TypeSpec?
   image : ImageSpec?
+  control : ControlSpec?
+  caption : Json?
 }
 
 ///|
@@ -96,6 +98,8 @@ fn node(
     border: None,
     typography,
     image,
+    control: None,
+    caption: None,
   }
   { spec, leaf, children: children.copy(), }
 }
@@ -250,10 +254,20 @@ fn UiNode::flatten(self : UiNode, items : Array[UiItem]) -> NodeSpec {
   // Bound expansion before serialization too. Repeated references to the
   // same child can otherwise expand exponentially in a small input program.
   let mut remaining = 512
-  fn visit(n : UiNode, depth : Int32) -> NodeSpec {
+  fn visit(n : UiNode, depth : Int32, passive : Bool) -> NodeSpec {
     remaining -= 1
     if remaining < 0 || depth > 32 {
       remaining = -1
+      return { ..n.spec, kind: "invalid", }
+    }
+    // Decorative text belongs to the hit target. Keep it out of the flat
+    // item list so older hosts still see exactly one control per item.
+    if passive &&
+      n.leaf is Some(Row(title~, ..)) &&
+      n.spec.kind is ("text" | "image") {
+      return { ..n.spec, caption: Some(title.to_json_value()), }
+    }
+    if passive && n.leaf is Some(_) {
       return { ..n.spec, kind: "invalid", }
     }
     let slot = match n.leaf {
@@ -265,14 +279,16 @@ fn UiNode::flatten(self : UiNode, items : Array[UiItem]) -> NodeSpec {
     }
     let children = []
     for child in n.children {
-      children.push(visit(child, depth + 1))
+      children.push(
+        visit(child, depth + 1, passive || n.spec.control is Some(_)),
+      )
       if remaining < 0 {
         break
       }
     }
     { ..n.spec, slot, children, }
   }
-  visit(self, 1)
+  visit(self, 1, false)
 }
 
 ///|
@@ -309,9 +325,11 @@ fn local_asset(path : String) -> Bool {
 fn NodeSpec::valid(self : NodeSpec, items : Array[UiItem]) -> Bool {
   let mut count = 0
   let mut next = 0
-  fn visit(n : NodeSpec, depth : Int32) -> Bool {
+  fn visit(n : NodeSpec, depth : Int32, passive : Bool) -> Bool {
     count += 1
-    guard count <= 512 &&
+    guard (n.control is None || (n.kind == "item" && !passive)) &&
+      (n.caption is Some(_)) == (passive && n.kind is ("text" | "image")) &&
+      count <= 512 &&
       depth <= 32 &&
       n.align is ("start" | "center" | "end" | "stretch") &&
       n.gap >= 0 &&
@@ -336,20 +354,44 @@ fn NodeSpec::valid(self : NodeSpec, items : Array[UiItem]) -> Bool {
       "column" | "row" | "overlay" => {
         guard n.slot == -1 else { return false }
         for child in n.children {
-          if !visit(child, depth + 1) {
+          if !visit(child, depth + 1, passive) {
             return false
           }
         }
       }
       "spacer" => if n.slot != -1 || !n.children.is_empty() { return false }
-      "text" | "image" | "item" => {
-        guard n.slot == next &&
-          next < items.length() &&
-          n.children.is_empty() &&
-          (n.kind == "item" || items[next] is Row(..)) else {
+      "text" | "image" => {
+        guard n.children.is_empty() else { return false }
+        if n.caption is Some(raw) {
+          guard n.slot == -1 && UiText::from_json_value(raw) is Ok(_) else {
+            return false
+          }
+        } else {
+          guard n.slot == next &&
+            next < items.length() &&
+            items[next] is Row(..) else {
+            return false
+          }
+          next += 1
+        }
+      }
+      "item" => {
+        guard !passive && n.slot == next && next < items.length() else {
           return false
         }
         next += 1
+        if n.control is Some(spec) {
+          guard spec.valid(items[n.slot], n.children.length()) else {
+            return false
+          }
+          for child in n.children {
+            if !visit(child, depth + 1, true) {
+              return false
+            }
+          }
+        } else if !n.children.is_empty() {
+          return false
+        }
       }
       _ => return false
     }
@@ -383,7 +425,7 @@ fn NodeSpec::valid(self : NodeSpec, items : Array[UiItem]) -> Bool {
     }
     true
   }
-  visit(self, 1) && next == items.length()
+  visit(self, 1, false) && next == items.length()
 }
 
 ///|

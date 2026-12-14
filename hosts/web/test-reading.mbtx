@@ -45,6 +45,9 @@ async fn main {
     ),
     "timeline": @json.parse(@fs.read_text("ui/__snapshot__/row_motion.json")),
     "grid": @json.parse(@fs.read_text("ui/__snapshot__/grid.json")),
+    "control_content": @json.parse(
+      @fs.read_text("ui/__snapshot__/control_content.json"),
+    ),
     "navigation_content": @json.parse(
       @fs.read_text("ui/__snapshot__/navigation_content.json"),
     ),

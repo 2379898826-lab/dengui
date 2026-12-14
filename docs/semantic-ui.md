@@ -7,7 +7,7 @@ The generated project uses `@ui.app` and a single MoonBit page.
 | --- | --- |
 | A responsive page | [Shared appearance](#shared-appearance-native-interaction), [navigation](#adaptive-navigation), [groups and transitions](#adaptive-groups-and-transitions) |
 | A collection | [Indexed sources](#paged-lists-on-a-page), [detail presentation](#open-details-from-any-row), [paged sheets](#paged-sheets) |
-| A form | [Typed events](#typed-events), [controlled inputs](#controlled-text-fields), [draft recovery](../ui/README.mbt.md#save-a-draft-across-restarts) |
+| A form | [Typed events](#typed-events), [control labels](#style-buttons-toggles-and-pickers), [controlled inputs](#controlled-text-fields), [draft recovery](../ui/README.mbt.md#save-a-draft-across-restarts) |
 | An automated check | [Commands](#headless-and-web-commands), [motion frames](#inspecting-a-motion-frame), [rendered windows](./projects.md#verify-several-windows) |
 
 ## Component design principle
@@ -24,8 +24,8 @@ the application progressively take control of presentation.**
    keyboard operation and accessibility attached to those controls.
    Resizing or restyling must never synthesize user actions.
 
-Apply this principle when evolving buttons, pickers, toggles, progress
-indicators and charts. Navigation below is the first implementation.
+Navigation, buttons, toggles and pickers follow this principle. Apply it
+when evolving progress indicators and charts, too.
 For example, changing a destination from a bottom bar item to a sidebar
 item preserves its ID and event. A theme switch beside it remains a regular
 button and cannot become the selected destination.
@@ -554,6 +554,39 @@ the tree. Each tree may have at most 512 nodes and 32 levels including the
 root. Sessions validate item references, image paths and numeric bounds.
 For charts, match the result of `@ui.chart(...)` and pass the `Ok` item to
 `@ui.item` to keep its existing actions.
+
+### Style buttons, toggles and pickers
+
+Wrap the original item in `@ui.item` inside a composition. Leave it unchanged
+for the host's normal control. Use `.style(Plain)`, `.style(Outlined)` or
+`.style(Filled)` for a preset. Use `.content` to build the visible label.
+You can combine these modifiers in either order. `.style(Automatic)` resets
+the preset and keeps any custom content.
+
+```mbt
+let save = @ui.ui_button("save", Literal("Save"), @ui.ui_event(1))
+let button = @ui.item(Button(save)).style(Filled).content(c =>
+  @ui.row([c.label(), @ui.text("hint", Literal("↓"))], gap=6)
+)
+let section = @ui.compose("actions", button)
+```
+
+The builder receives a read-only `UiControlLabel` with the control's `id`,
+localized `title`, `disabled` and `selected` flags, and an optional `value`.
+`c.label()` renders the title. A toggle exposes its checked state through
+`selected`. A picker calls the builder once per option, in declaration order,
+with the option's title, value and selection. To stack the options use
+`.content(c => c.label(), vertical=true, gap=10)`.
+
+Build labels from text, images, spacers and layout nodes. Nested controls
+are rejected. The original item owns the accessible name, focus, actions,
+confirmation and disabled state. Label nodes add no separate targets to
+the flat screen. On the Web, Tab focuses the selected option and the arrow
+keys move through the group.
+
+Try the [reading example](../website/public/samples.js) in the Playground.
+The [shared tests](../ui/control_content_test.mbt) compare the original
+screen and its styled version and exercise the same semantic commands.
 
 ### Measure responsive tracks
 

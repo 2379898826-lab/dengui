@@ -15,6 +15,25 @@ final class DengSemanticUITests: XCTestCase {
     XCTAssertEqual(DengUiTone.accent.color(in: nil), .accentColor)
   }
 
+  func testCustomControlLabelsPreserveTheOriginalItems() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/__snapshot__/control_content.json")
+    let data = try Data(contentsOf: url)
+    let screen = try JSONDecoder().decode(DengUiScreen.self, from: data)
+    let section = try XCTUnwrap(screen.sections.first)
+    let nodes = try XCTUnwrap(section.checkedComposition).children
+    XCTAssertEqual(section.items.count, 4)
+    XCTAssertEqual(nodes[0].control?.style, "filled")
+    guard case .button(let locked) = section.items[1] else { return XCTFail("missing button") }
+    XCTAssertTrue(locked.disabled)
+    XCTAssertEqual(nodes[2].children.first?.caption, .literal("On"))
+    XCTAssertEqual(nodes[3].children.count, 2)
+    let bad = String(decoding: data, as: UTF8.self)
+      .replacingOccurrences(of: "\"filled\"", with: "\"unknown\"")
+    let invalid = try JSONDecoder().decode(DengUiScreen.self, from: Data(bad.utf8))
+    XCTAssertNil(invalid.sections.first?.checkedComposition)
+  }
+
   func testCustomNavigationSeparatesDestinationsFromAccessoryControls() throws {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .appendingPathComponent("../../../../ui/__snapshot__/navigation_content.json")

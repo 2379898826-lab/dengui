@@ -156,6 +156,47 @@ function checkSharedGrid() {
   }
 }
 
+function checkControlContent() {
+  const app = get('#app');
+  const page = structuredClone(fixtures.control_content);
+  const events = [];
+  let send;
+  const host = mountSemantic(app, {
+    subscribeSlice(_, cb) {
+      send = () => cb(structuredClone(page));
+      send();
+      return () => {};
+    },
+    dispatch(value) { events.push(value.event); }
+  },'settings');
+  const save = app.querySelector('[data-du-id=save]');
+  const locked = app.querySelector('[data-du-id=locked]');
+  check(save.textContent.includes('Now') && save.getAttribute('aria-label') === 'Save', 'custom button label');
+  check(locked.disabled && locked.dataset.appearance === 'outlined', 'disabled preset');
+  locked.click();
+  save.click();
+  check(!events.length && app.querySelector('.du-confirm').open, 'confirm before dispatch');
+  app.querySelector('.du-confirm .du-primary').click();
+  const toggle = app.querySelector('[role=switch]');
+  check(toggle.getAttribute('aria-checked') === 'true' && toggle.textContent === 'On', 'custom toggle state');
+  toggle.click();
+  const [day,night] = app.querySelectorAll('[role=radio]');
+  check(day.tabIndex === 0 && night.tabIndex === -1 && day.getAttribute('aria-checked') === 'true', 'radio group');
+  day.click();
+  day.focus();
+  day.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
+  check(events.join() === '1,3,5', 'control event identity');
+  page.sections[0].items[3].selected = 'b';
+  send();
+  check(night === document.activeElement && night.tabIndex === 0 &&
+    night.getAttribute('aria-checked') === 'true', 'focus and selection after update');
+  page.sections[0].items[3].options.reverse();
+  page.sections[0].composition.children[3].children.reverse();
+  send();
+  check(app.querySelector('[role=radio]') === night && night === document.activeElement, 'keyed option reorder');
+  host.destroy();
+}
+
 function checkNavigationContent() {
   const page = structuredClone(fixtures.navigation_content);
   const app = get('#app');
@@ -1072,6 +1113,7 @@ try {
   check(!journal.inspect().ok && !get('.du-screen'), 'unmount');
   checkTextField();
   checkProgress();
+  checkControlContent();
   checkNavigationContent();
   checkComposition();
   checkGraphic();

@@ -2,6 +2,18 @@ package ai.dengui.android
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -38,7 +50,9 @@ data class DengNode internal constructor(
   val gap: Int, val align: String, val below: Int, val grow: Boolean,
   val width: Int, val height: Int, val padX: Int, val padY: Int, val radius: Int,
   val background: Paint?, val border: Paint?, val typography: Typography?, val image: Asset?,
+  val control: Control?, val caption: DengUiText?,
 ) {
+  data class Control(val style: String, val vertical: Boolean)
   data class Paint(val light: Int, val dark: Int, val opacity: Int) {
     fun color(night: Boolean) =
       Color((if (night) dark else light) or 0xff000000.toInt()).copy(alpha = opacity / 100f)
@@ -62,18 +76,42 @@ data class DengNode internal constructor(
     internal fun fromJson(json: JSONObject, items: List<DengUiItem>): DengNode {
       var next = 0
       var remaining = 512
-      fun read(obj: JSONObject, depth: Int): DengNode = with(obj) {
+      fun read(obj: JSONObject, depth: Int, passive: Boolean = false): DengNode = with(obj) {
         require(depth <= 32 && remaining-- > 0)
         val kind = getString("kind")
         val slot = number("slot", -1, 511)
         val nodes = getJSONArray("children")
         require(nodes.length() <= remaining)
+        val caption = obj.optJSONObject("caption")?.let { DengUiText.fromJson(it) }
+        val control = obj.optJSONObject("control")?.run {
+          val style = getString("style")
+          require(style in setOf("automatic", "plain", "outlined", "filled"))
+          Control(style, get("vertical") as Boolean)
+        }
+        require(control == null || kind == "item" && !passive)
+        require((caption != null) == (passive && (kind == "text" || kind == "image")))
         when (kind) {
           "row", "column", "overlay" -> require(slot == -1)
           "spacer" -> require(slot == -1 && nodes.length() == 0)
-          "text", "image", "item" -> {
-            require(nodes.length() == 0 && slot == next && slot < items.size)
-            require(kind == "item" || items[slot] is DengUiItem.Row)
+          "text", "image" -> {
+            require(nodes.length() == 0)
+            if (passive) require(slot == -1)
+            else {
+              require(slot == next && items.getOrNull(slot) is DengUiItem.Row)
+              next++
+            }
+          }
+          "item" -> {
+            require(!passive && slot == next && slot < items.size)
+            if (control == null) require(nodes.length() == 0)
+            else {
+              val count = when (val item = items[slot]) {
+                is DengUiItem.Button, is DengUiItem.Toggle -> 1
+                is DengUiItem.Picker -> item.options.size.also { require(it >= 2) }
+                else -> error("Unsupported control")
+              }
+              require(nodes.length() == count || nodes.length() == 0 && control.style != "automatic")
+            }
             next++
           }
           else -> error("Unknown composition node")
@@ -91,10 +129,10 @@ data class DengNode internal constructor(
         require((kind == "text") == (type != null) && (kind == "image") == (image != null))
         val alignment = getString("align")
         require(alignment in setOf("start", "center", "end", "stretch"))
-        DengNode(kind, slot, List(nodes.length()) { read(nodes.getJSONObject(it), depth + 1) },
+        DengNode(kind, slot, List(nodes.length()) { read(nodes.getJSONObject(it), depth + 1, passive || control != null) },
           number("gap", 0, 512), alignment, number("below", 0, 8192), getBoolean("grow"),
           number("width", 0, 8192), number("height", 0, 8192), number("pad_x", 0, 512),
-          number("pad_y", 0, 512), number("radius", 0, 512), paint("background"), paint("border"), type, image)
+          number("pad_y", 0, 512), number("radius", 0, 512), paint("background"), paint("border"), type, image, control, caption)
       }
       return read(json, 1).also { require(next == items.size) }
     }
@@ -120,9 +158,23 @@ private fun LocalImage(asset: DengNode.Asset, night: Boolean, alt: String, modif
 
 @Composable
 internal fun DengComposition(
-  n: DengNode, label: (Int) -> String, modifier: Modifier = Modifier,
+  n: DengNode, items: List<DengUiItem>, resolve: (String, Map<String, String>) -> String,
+  activate: (DengUiAction) -> Unit, modifier: Modifier = Modifier, navigation: DengUiNavigation? = null,
   render: @Composable (Int) -> Unit,
 ) {
+  NodeScope(items, resolve, activate, navigation, render).Node(n, modifier)
+}
+
+private class NodeScope(
+  val items: List<DengUiItem>, val resolve: (String, Map<String, String>) -> String,
+  val activate: (DengUiAction) -> Unit, val navigation: DengUiNavigation?,
+  val render: @Composable (Int) -> Unit,
+) {
+  fun label(n: DengNode) = (n.caption ?: (items[n.slot] as DengUiItem.Row).title).resolve(resolve)
+}
+
+@Composable
+private fun NodeScope.Node(n: DengNode, modifier: Modifier = Modifier) {
   val night = isSystemInDarkTheme()
   var box = modifier
   if (n.width > 0) box = box.width(n.width.dp)
@@ -136,26 +188,27 @@ internal fun DengComposition(
     "text" -> {
       val t = requireNotNull(n.typography)
       if (t.heading > 0) box = box.semantics { heading() }
-      Text(label(n.slot), box, color = t.color?.color(night) ?: Color.Unspecified,
+      Text(label(n), box, color = t.color?.color(night) ?: Color.Unspecified,
         fontSize = t.size.sp, fontWeight = FontWeight(t.weight),
         lineHeight = (t.size * t.line).sp, letterSpacing = t.tracking.sp)
     }
-    "image" -> LocalImage(requireNotNull(n.image), night, label(n.slot), box)
-    "item" -> Box(box) { render(n.slot) }
+    "image" -> LocalImage(requireNotNull(n.image), night, label(n), box)
+    "item" -> if (n.control == null) Box(box) { render(n.slot) }
+              else StyledItem(n, box, n.control)
     "spacer" -> Spacer(box)
     "overlay" -> Box(box, contentAlignment = when (n.align) {
       "start" -> Alignment.TopStart
       "end" -> Alignment.BottomEnd
       else -> Alignment.Center
     }) {
-      n.children.forEach { DengComposition(it, label, render = render) }
+      n.children.forEach { Node(it) }
     }
-    "column" -> NodeColumn(n, n.align, label, box, render)
+    "column" -> NodeColumn(n, n.align, box)
     // A nested row with no growing children uses its intrinsic width.
     // This leaves room for siblings such as a trailing theme control.
     "row" -> BoxWithConstraints(box) {
       if (maxWidth < n.below.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) {
-        NodeColumn(n, "stretch", label, Modifier.fillMaxWidth(), render)
+        NodeColumn(n, "stretch", Modifier.fillMaxWidth())
       } else {
         Row(horizontalArrangement = Arrangement.spacedBy(n.gap.dp),
           verticalAlignment = when (n.align) {
@@ -165,7 +218,7 @@ internal fun DengComposition(
           }) {
           n.children.forEach { child ->
             val cell = if (child.grow) Modifier.weight(1f) else Modifier
-            DengComposition(child, label, cell, render)
+            Node(child, cell)
           }
         }
       }
@@ -174,8 +227,7 @@ internal fun DengComposition(
 }
 
 @Composable
-private fun NodeColumn(n: DengNode, align: String, label: (Int) -> String, modifier: Modifier,
-                       render: @Composable (Int) -> Unit) {
+private fun NodeScope.NodeColumn(n: DengNode, align: String, modifier: Modifier) {
   Column(modifier, verticalArrangement = Arrangement.spacedBy(n.gap.dp), horizontalAlignment = when (align) {
     "center" -> Alignment.CenterHorizontally
     "end" -> Alignment.End
@@ -183,7 +235,82 @@ private fun NodeColumn(n: DengNode, align: String, label: (Int) -> String, modif
   }) {
     n.children.forEach { child ->
       val cell = if (align == "stretch" && child.width == 0) Modifier.fillMaxWidth() else Modifier
-      DengComposition(child, label, cell, render)
+      Node(child, cell)
+    }
+  }
+}
+
+@Composable
+private fun NodeScope.StyledItem(n: DengNode, box: Modifier, appearance: DengNode.Control) {
+  val item = items[n.slot]
+  if (item is DengUiItem.Picker) {
+    val group = box.selectableGroup().testTag(item.id).semantics { contentDescription = item.title.resolve(resolve) }
+    val option = @Composable { i: Int, cell: Modifier ->
+      val choice = item.options[i]
+      key(choice.value) {
+        Target(n, i, cell, appearance.style, item.id + ":" + choice.value,
+          choice.label.resolve(resolve), choice.action, Role.RadioButton, choice.value == item.selected)
+      }
+    }
+    if (appearance.vertical) {
+      Column(group, verticalArrangement = Arrangement.spacedBy(n.gap.dp)) {
+        item.options.indices.forEach { option(it, Modifier.fillMaxWidth()) }
+      }
+    } else {
+      Row(group, horizontalArrangement = Arrangement.spacedBy(n.gap.dp)) {
+        item.options.indices.forEach { option(it, Modifier.weight(1f)) }
+      }
+    }
+  } else if (item is DengUiItem.Toggle) {
+    Target(n, 0, box, appearance.style, item.id, item.title.resolve(resolve),
+      item.action, Role.Switch, item.checked)
+  } else if (item is DengUiItem.Button) {
+    val b = item.button
+    val role = if (navigation?.destinations?.contains(b.id) == true) Role.Tab else Role.Button
+    Target(n, 0, box, appearance.style, b.id, b.label.resolve(resolve), b.action,
+      role, b.id == navigation?.selected, b.disabled, b.role == DengUiButtonRole.Destructive)
+  }
+}
+
+@Composable
+private fun NodeScope.Target(
+  n: DengNode, index: Int, modifier: Modifier, style: String, id: String,
+  title: String, action: DengUiAction, role: Role, selected: Boolean,
+  disabled: Boolean = false, destructive: Boolean = false,
+) {
+  val colors = MaterialTheme.colorScheme
+  val filled = style == "filled" && (role == Role.Button || selected)
+  val accent = if (destructive) colors.error else colors.primary
+  val ink = when {
+    disabled -> colors.onSurface.copy(alpha = .38f)
+    filled -> if (destructive) colors.onError else colors.onPrimary
+    else -> accent
+  }
+  val shape = RoundedCornerShape(12.dp)
+  var target = modifier.testTag(id).clip(shape)
+    .background(when {
+      disabled && filled -> colors.onSurface.copy(alpha = .12f)
+      filled -> accent
+      selected -> colors.secondaryContainer
+      style == "filled" -> colors.surfaceVariant
+      else -> Color.Transparent
+    })
+  if (style == "outlined") target = target.border(1.dp, ink, shape)
+  target = target.semantics { contentDescription = title }
+  target = when (role) {
+    Role.Switch -> target.toggleable(selected, role = role) { activate(action) }
+    Role.Tab -> target.selectable(selected, enabled = !disabled, role = role) { activate(action) }
+    Role.RadioButton -> target.selectable(selected, role = role) { if (!selected) activate(action) }
+    else -> target.clickable(enabled = !disabled, role = role) { activate(action) }
+  }
+  Box(target.defaultMinSize(48.dp, 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+      contentAlignment = Alignment.Center) {
+    CompositionLocalProvider(LocalContentColor provides ink) {
+      Box(Modifier.clearAndSetSemantics {}) {
+        val label = n.children.getOrNull(index)
+        if (label == null) Text(if (selected) "✓ $title" else title)
+        else Node(label)
+      }
     }
   }
 }

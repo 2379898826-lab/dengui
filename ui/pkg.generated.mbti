@@ -248,6 +248,22 @@ pub(all) struct UiConfirm {
 pub fn UiConfirm::from_json_value(@json.Json) -> Result[Self, String]
 pub fn UiConfirm::to_json_value(Self) -> @json.Json
 
+pub struct UiControlLabel {
+  id : String
+  title : UiText
+  value : String?
+  selected : Bool
+  disabled : Bool
+}
+pub fn UiControlLabel::label(Self) -> UiNode
+
+pub(all) enum UiControlStyle {
+  Automatic
+  Plain
+  Outlined
+  Filled
+}
+
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) enum UiCurve {
   Linear
@@ -439,10 +455,12 @@ pub struct UiNode {
 }
 pub fn UiNode::background(Self, UiPaint) -> Self
 pub fn UiNode::border(Self, UiPaint) -> Self
+pub fn UiNode::content(Self, (UiControlLabel) -> Self, vertical? : Bool, gap? : Int32) -> Self
 pub fn UiNode::grow(Self) -> Self
 pub fn UiNode::height(Self, Int32) -> Self
 pub fn UiNode::padding(Self, x? : Int32, y? : Int32) -> Self
 pub fn UiNode::radius(Self, Int32) -> Self
+pub fn UiNode::style(Self, UiControlStyle) -> Self
 pub fn UiNode::width(Self, Int32) -> Self
 
 #derive(Eq, @debug.Debug)

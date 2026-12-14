@@ -190,7 +190,8 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
 
   function control(id, label, option, cls) {
     const el = button(label, () => {
-      if (interactive(el) && el.getAttribute('aria-pressed') !== 'true') press('activate', { id, option });
+      if (interactive(el) && el.getAttribute('aria-pressed') !== 'true' &&
+          !el.matches('[role=radio][aria-checked=true]')) press('activate', { id, option });
     }, cls);
     return bind(el, id, option);
   }
@@ -693,12 +694,80 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
         Math.round(p.opacity * 2.55).toString(16).padStart(2,'0');
       return 'light-dark(' + hex(p.light) + ',' + hex(p.dark) + ')';
     };
+    // Each label is passive. Bind one real button to each original target
+    // and read live state on every render, including during confirmation.
+    function paintControl(el, n) {
+      const item = items[n.slot];
+      const picker = item.kind === 'picker', toggle = item.kind === 'toggle';
+      const source = item.button ?? item;
+      const id = source.id;
+      const route = rows[n.slot].el;
+      const options = picker ? item.options : [source];
+      const previous = new Map([...el.children].filter(c => c.dataset.duId === id &&
+        c.dataset.kind === item.kind).map(c => [c.dataset.duOption,c]));
+      if (picker) {
+        el.setAttribute('role','radiogroup');
+        el.setAttribute('aria-label',text(item.title));
+        el.setAttribute('aria-orientation',n.control.vertical ? 'vertical' : 'horizontal');
+      }
+      const controls = options.map((option,i) => {
+        const value = picker ? option.value : undefined;
+        const title = text(option.label ?? option.title);
+        const selected = picker ? value === item.selected : toggle ? item.checked : !!route?.hasAttribute('aria-current');
+        const btn = route ?? previous.get(value) ?? control(id,'',value,'du-custom-control');
+        btn.dataset.kind = item.kind;
+        btn.dataset.appearance = n.control.style;
+        btn.classList.add('du-custom-control');
+        btn.classList.toggle('du-selected',selected);
+        btn.classList.toggle('du-danger-control',source.role === 'destructive');
+        btn.setAttribute('aria-label',title);
+        if (btn.localName === 'button') btn.disabled = !!source.disabled;
+        if (toggle || picker) {
+          btn.setAttribute('role',toggle ? 'switch' : 'radio');
+          btn.setAttribute('aria-checked',String(selected));
+        }
+        if (picker) {
+          btn.tabIndex = selected ? 0 : -1;
+          btn.onkeydown = optionKey;
+        }
+        if (n.children[i]) {
+          const label = visit(n.children[i],btn.firstElementChild);
+          label.setAttribute('aria-hidden','true');
+          reconcile(btn,[label]);
+        } else {
+          const parts = [];
+          if (source.icon) parts.push(symbol(source.icon));
+          if (selected) parts.push(checkmark());
+          parts.push(node('span','',title));
+          reconcile(btn,parts);
+        }
+        return btn;
+      });
+      reconcile(el,controls);
+    }
+
+    function optionKey(e) {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+      const group = e.currentTarget.parentElement;
+      const buttons = [...group.children];
+      const rtl = getComputedStyle(group).direction === 'rtl';
+      const delta = {ArrowLeft:rtl ? 1 : -1, ArrowRight:rtl ? -1 : 1, ArrowUp:-1, ArrowDown:1}[e.key];
+      const i = buttons.indexOf(e.currentTarget);
+      const target = e.key === 'Home' ? buttons[0] : e.key === 'End' ? buttons.at(-1)
+        : delta && buttons[(i+delta+buttons.length)%buttons.length];
+      if (!target) return;
+      e.preventDefault();
+      target.focus();
+      target.click();
+    }
+
     function visit(n, old) {
       const t = n.typography;
       const tag = t?.heading ? 'h'+t.heading : n.kind === 'text' ? 'p' : 'div';
-      const reuse = old?.dataset.duNode === n.kind && old.localName === tag;
+      const kind = n.control ? items[n.slot].kind : n.kind;
+      const reuse = old?.dataset.duNode === kind && old.localName === tag;
       const el = reuse ? old : node(tag,'du-node');
-      el.dataset.duNode = n.kind;
+      el.dataset.duNode = kind;
       el.classList.toggle('du-grow',n.grow);
       const px = v => v ? v+'px' : '';
       Object.assign(el.style,{
@@ -723,10 +792,13 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
         delete el.dataset.below;
         el.classList.remove('du-vertical');
       }
-      if (n.kind === 'item') {
+      if (n.control) {
+        el.classList.toggle('du-options-vertical',n.control.vertical);
+        paintControl(el,n);
+      } else if (n.kind === 'item') {
         reconcile(el,[rows[n.slot].el]);
       } else if (t) {
-        const value = text(items[n.slot].title);
+        const value = text(n.caption ?? items[n.slot].title);
         if (el.textContent !== value) el.textContent = value;
         Object.assign(el.style,{
           fontSize:t.size/16+'rem',fontWeight:t.weight,lineHeight:t.line_height,
@@ -745,7 +817,7 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
         const [dark,img] = el.firstElementChild.children;
         if (dark.srcset !== image.dark) dark.srcset = image.dark;
         if (img.getAttribute('src') !== image.src) img.src = image.src;
-        img.alt = text(items[n.slot].title);
+        img.alt = text(n.caption ?? items[n.slot].title);
         img.style.objectFit = image.fit;
       } else {
         reconcile(el,n.children.map((child,i) => visit(child,el.children[i])));
@@ -777,7 +849,7 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
       const tree = scope !== 'sheet' && section.composition;
       const passive = new Set();
       function collect(n) {
-        if (n.kind === 'text' || n.kind === 'image') passive.add(n.slot);
+        if (n.control || n.kind === 'text' || n.kind === 'image') passive.add(n.slot);
         for (const child of n.children) collect(child);
       }
       if (tree) collect(tree);
@@ -962,13 +1034,19 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
     const next = new Map();
     let changed = false;
     const ids = nav.destinations && new Set(nav.destinations);
+    const customized = new Set();
+    function collectControls(n) {
+      if (n.control) customized.add(section.items[n.slot].button?.id);
+      else for (const child of n.children) collectControls(child);
+    }
+    if (section.composition) collectControls(section.composition);
     const nodes = section.items.filter(item => !ids || ids.has(item.button?.id)).map(({button:b}) => {
       const label = text(b.label);
       // Only local fragment links may bypass native button behavior. A
       // confirmation must always complete before any navigation happens.
       const target = !b.disabled && !b.action.confirm && destinationHref?.(b.id);
       const href = typeof target === 'string' && target.startsWith('#') ? target : null;
-      const signature = JSON.stringify([label, b.icon, b.disabled, b.action, href]);
+      const signature = JSON.stringify([label, b.icon, b.disabled, b.action, href, customized.has(b.id)]);
       let entry = destinations.get(b.id);
       if (entry?.signature !== signature) {
         const el = href ? bind(node('a','du-destination'), b.id) : control(b.id, '', undefined, 'du-destination');
