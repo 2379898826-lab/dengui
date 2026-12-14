@@ -172,11 +172,22 @@ fn UiSession::index(self : UiSession) -> Unit {
               binding: Trigger(action),
             }
           }
+        Graphic(g) =>
+          if g.chart is Some(chart) {
+            for i, action in g.actions {
+              self.targets[(g.id, Some(i.to_string()))] = {
+                role: "chart_point",
+                label: Literal(chart.tips[i].text),
+                disabled: false,
+                selected: None,
+                binding: Trigger(action),
+              }
+            }
+          }
         EmptyState(action=None, ..)
         | Divider
         | MetricStrip(..)
         | Progress(_)
-        | Graphic(_)
         | Row(..) => ()
       }
     }

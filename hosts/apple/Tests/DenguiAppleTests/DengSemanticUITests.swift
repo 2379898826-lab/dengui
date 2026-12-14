@@ -15,6 +15,52 @@ final class DengSemanticUITests: XCTestCase {
     XCTAssertEqual(DengUiTone.accent.color(in: nil), .accentColor)
   }
 
+  func testCompositionUsesExistingItemsAndValidatesReferences() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/__snapshot__/composition.json")
+    let data = try Data(contentsOf: url)
+    let screen = try JSONDecoder().decode(DengUiScreen.self, from: data)
+    let section = try XCTUnwrap(screen.sections.first)
+    let tree = try XCTUnwrap(section.checkedComposition)
+    XCTAssertEqual(tree.below, 640)
+    XCTAssertEqual(tree.children[0].children[0].typography?.heading, 2)
+    XCTAssertEqual(tree.children[1].children[0].image?.dark, "images/night.png")
+    XCTAssertFalse(tree.valid(for: Array(section.items.dropFirst())))
+    let bad = String(decoding: data, as: UTF8.self)
+      .replacingOccurrences(of: "images/night.png", with: "../escape.png")
+    let invalid = try JSONDecoder().decode(DengUiScreen.self, from: Data(bad.utf8))
+    XCTAssertNil(invalid.sections.first?.checkedComposition)
+  }
+
+  func testChartPreservesGapsAndRejectsUnknownLayers() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/__snapshot__/chart.json")
+    let data = try Data(contentsOf: url)
+    guard case .graphic(let graphic) = try JSONDecoder().decode(DengUiItem.self, from: data)
+    else { return XCTFail("missing chart") }
+    let chart = try XCTUnwrap(graphic.chart)
+    XCTAssertEqual(chart.series[1].values, [6, 8, nil, 10, 10])
+    XCTAssertEqual(chart.tips[2].text, "D4 · Sales 7")
+    XCTAssertEqual(chart.dashed.count, 2)
+    let view = try XCTUnwrap(graphic.viewport)
+    XCTAssertEqual(view.shapes.count, graphic.shapes.count)
+    let anchor = CGPoint(x: 500, y: 500)
+    let zoomed = DengChartCamera().changed(view, factor: 2, anchor: anchor)
+    XCTAssertEqual(zoomed.x(500), 500, accuracy: 0.001)
+    let panned = zoomed.changed(view, factor: 1, anchor: anchor, shift: CGSize(width: 5000, height: 0))
+    XCTAssertEqual(panned.x(view.left), CGFloat(view.left), accuracy: 0.001)
+    XCTAssertEqual(panned.changed(view, factor: 100, anchor: anchor).scale, view.limit)
+    let invalid = String(decoding: data, as: UTF8.self)
+      .replacingOccurrences(of: "\"limit\":8", with: "\"limit\":99")
+    XCTAssertThrowsError(try JSONDecoder().decode(DengUiItem.self, from: Data(invalid.utf8)))
+    XCTAssertEqual(graphic.actions?.count, 5)
+    XCTAssertEqual(try JSONDecoder().decode(DengUiGraphic.self,
+      from: JSONEncoder().encode(graphic)), graphic)
+    let edited = String(decoding: data, as: UTF8.self)
+      .replacingOccurrences(of: "\"dashed\":[", with: "\"dashed\":[9999,")
+    XCTAssertThrowsError(try JSONDecoder().decode(DengUiItem.self, from: Data(edited.utf8)))
+  }
+
   func testGraphicsPreserveSeriesAndRejectInvalidShapes() throws {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .appendingPathComponent("../../../../ui/driver/fixtures/graphics/__snapshot__/graphics.json")

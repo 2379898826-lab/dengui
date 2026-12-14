@@ -156,11 +156,46 @@ function checkSharedGrid() {
   }
 }
 
+function checkComposition() {
+  const page = structuredClone(fixtures.composition);
+  const app = get('#app');
+  const asset = page.sections[0].composition.children[1].children[0].image;
+  asset.src = asset.dark = 'composition-test.svg';
+  let publish, event, failed = 0;
+  const host = mountSemantic(app, {
+    subscribeSlice(_, cb) {
+      publish = () => cb(structuredClone(page));
+      publish();
+      return () => {};
+    },
+    dispatch(value) { event = value.event; }
+  }, 'card', {onError: () => failed++});
+  check(app.querySelector('h2.du-node')?.textContent === 'River', 'semantic heading');
+  const image = app.querySelector('[data-du-node=overlay] img');
+  check(image.alt === 'Boat' && image.getAttribute('src') === 'composition-test.svg', 'composition image');
+  host.setColorScheme('dark');
+  check(image.parentNode.querySelector('source').media === 'all', 'explicit theme');
+  const button = app.querySelector('.du-node button');
+  page.sections[0].items[0].title.text = 'Lake';
+  publish();
+  check(app.querySelector('h2.du-node').textContent === 'Lake' &&
+    app.querySelector('.du-node button') === button, 'preserve nested control');
+  button.click();
+  check(event === 42, 'nested button uses section action');
+  page.sections[0].composition.children[0].children[1].slot = 0;
+  publish();
+  check(failed === 1 && !host.inspect().ok && !button.isConnected, 'invalid composition cleared');
+  host.destroy();
+}
+
 function checkGraphic() {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const page = structuredClone(fixtures.graphics);
+  const selected = [];
+
   let send, failed = 0;
   const host = mountSemantic(get('#app'), {
+    dispatch(value) { selected.push(value.event); },
     subscribeSlice(_, cb) {
       send = () => cb(structuredClone(page));
       send();
@@ -206,6 +241,37 @@ function checkGraphic() {
     send();
     check(host.inspect().ok && get('.du-graphic') && !get('#app .du-screen').hidden, 'valid graphic did not recover');
   }
+  page.sections[0].items[0] = structuredClone(fixtures.chart);
+  send();
+  const chart = get('.du-graphic');
+  const svg = chart.querySelector('svg');
+  check(chart.querySelectorAll('.du-chart-legend i').length === 2 &&
+    svg.querySelectorAll('polyline[stroke-dasharray]').length === 2, 'series legend and gaps');
+  check([...svg.querySelectorAll('text')].some(label => label.textContent === 'D4'), 'formatted x labels');
+  const box = svg.getBoundingClientRect();
+  svg.dispatchEvent(new PointerEvent('pointermove', {clientX: box.left + box.width * 0.55}));
+  const tip = chart.querySelector('output');
+  check(!tip.hidden && tip.textContent === 'D4 · Sales 7', 'nearest column excludes missing values');
+  chart.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}));
+  check(tip.textContent === 'D6 · Sales 9 · Plan 10', 'keyboard selection');
+  chart.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+  check(tip.hidden, 'dismiss tooltip');
+  svg.dispatchEvent(new MouseEvent('click', {clientX:box.left + box.width * 0.55}));
+  check(selected.length === 1 && selected[0] === 4, 'chart click selects the nearest day once');
+  const path = svg.querySelector('polygon');
+  const original = path.getAttribute('points');
+  chart.querySelector('[aria-label="Zoom in"]').click();
+  const zoomed = path.getAttribute('points');
+  check(zoomed !== original && tip.hidden && path.hasAttribute('clip-path'), 'zoom clips data and clears cursor');
+  chart.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',shiftKey:true}));
+  check(path.getAttribute('points') !== zoomed, 'pan the zoomed view');
+  svg.dispatchEvent(new WheelEvent('wheel',{deltaY:-80,clientX:box.left+box.width/2}));
+  check(parseFloat(chart.querySelector('[aria-label="Reset zoom"]').textContent) > 1.5, 'wheel zoom');
+  chart.dispatchEvent(new KeyboardEvent('keydown',{key:'0'}));
+  check(path.getAttribute('points') === original, 'reset chart viewport');
+  page.sections[0].items[0].graphic.chart.dashed = [9999];
+  send();
+  check(!host.inspect().ok, 'reject invalid dashed shape index');
   host.destroy();
 }
 
@@ -958,6 +1024,7 @@ try {
   check(!journal.inspect().ok && !get('.du-screen'), 'unmount');
   checkTextField();
   checkProgress();
+  checkComposition();
   checkGraphic();
   checkPageSource();
   checkRowUpdates();

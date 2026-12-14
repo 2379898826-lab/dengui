@@ -38,7 +38,13 @@ Run these commands from the repository root with the relevant platform SDK insta
 | Android | `./hosts/android/build.sh --entry demos/reading/app --abi arm64-v8a build` | `dist/android/reading.apk` for the selected ABI |
 
 iOS and macOS share the [SwiftUI entry point](../hosts/apple/Examples/ReadingApp.swift) and observe a typed `SliceBox`. The [Compose host](../hosts/android/app/src/semantic/java/ai/dengui/compose/MainActivity.kt) collects a typed `StateFlow`. Both reset to their initial value on slice removal.
-The [DOM host](../hosts/web/deng-semantic.js) subscribes with `mountSemantic(root, core, key, options)`. It reuses unchanged rows, restores keyboard focus and uses native dialogs, a switch and a select. It accepts `resolveText(key, args)`, `avatar` and `onError` hooks. Call `destroy()` to unsubscribe. The extra JS module wraps `UiSession` independently of the app's six exported bridge functions.
+The [DOM host](../hosts/web/deng-semantic.js) subscribes with `mountSemantic(root, core, key, options)`. It reuses unchanged rows, restores keyboard focus and uses native dialogs, a switch and a select. It accepts `resolveText(key, args)`, `avatar` and `onError` hooks.
+For passive rows an optional `renderRow(item, text)` hook may return a DOM
+element or defer to the built-in renderer by returning `null`. Use
+`text(item.title)` to resolve labels. Return only trusted destinations for
+links. Action rows and editable fields keep their usual session bindings.
+The [website host](../website/public/app.js) uses this hook for anchors,
+images and code blocks. Each section exposes its ID as `data-du-section`. Call `destroy()` to unsubscribe. The extra JS module wraps `UiSession` independently of the app's six exported bridge functions.
 
 ### Language and text direction
 
@@ -418,6 +424,60 @@ Row order has its own clock in each mounted section. An insertion, removal or re
 
 The [MoonBit timeline](../ui/__snapshot__/row_motion.json) checks a 180 ms effect at intervals including 179 ms and 180 ms. The SwiftUI transaction, Compose composition and DOM animation tests use the same sequence. Compose scales the interval by the system animation speed setting. Its list adopts the new size immediately and applies a graphics transform only to arriving rows. SwiftUI can also animate removal and placement. Group entry and native sheet transitions remain platform-specific. See [Android window timing](./gui-bench.md#android-row-transitions) and [browser opacity](./gui-bench.md#row-visibility-during-bursts).
 
+### Compose a responsive section
+
+Use [`@ui.compose`](../ui/composition.mbt) for one section of a page.
+Its children can mix text, local images, overlays and existing controls.
+This example stacks the image above the caption on a narrow card.
+
+```mbt
+let photo = @ui.image(
+  "boat", "day.png", Literal("A boat on the river"),
+  dark="night.png", fit=Cover, ratio=1.6,
+).radius(12)
+let details = @ui.column([
+  @ui.text("title", Literal("River"), size=24, weight=700, heading=2),
+  @ui.item(Button(@ui.ui_button("visit", Literal("Visit"), @ui.ui_event(42)))),
+], gap=12)
+let card = @ui.row(
+  [photo.grow(), details.grow()], gap=20, collapse_below=640,
+).padding(x=16, y=16).background(@ui.paint(0xfaf9f6, dark=0x121b28)).radius(18)
+let page = @ui.ui_page("home", Literal("Home"), [@ui.compose("card", card)])
+```
+
+- `row` divides remaining horizontal space equally among `.grow()` children.
+  `spacer()` takes one share. `column` stacks children and `overlay` draws them
+  in order from back to front. Use `gap` and `align` for spacing and cross-axis
+  alignment. A row collapses below its **own content width** threshold, which
+  grows with the font scale. A zero threshold disables this behavior.
+- `@ui.responsive(env, compact=12, medium=18, expanded=24)` chooses a value
+  by safe viewport width divided by the font scale (minimum scale 1).
+  Medium starts at 600 logical units and expanded at 1024. The existing
+  `measure` API measures outer groups and tracks. Hosts lay out the inner nodes.
+- Nodes accept `.width()`, `.height()`, `.padding()`, `.background()`, `.border()`
+  and `.radius()`. Zero width or height means automatic sizing. Paints can
+  carry light and dark RGB colors and a percentage opacity.
+- Text accepts a localized `UiText`, logical font size, weight, line-height
+  multiplier, tracking and color. Headings use levels 1–6. Native platforms
+  apply their font metrics and accessibility settings.
+- Image descriptions are localized too. Supply a width-to-height ratio and
+  choose `Contain` or `Cover`. Package both variants under their declared names
+  alongside the Web page, in Android assets or in the Apple app's image
+  resources. Paths use ASCII letters, numbers, dots, hyphens, underscores and
+  single slashes. Absolute paths, parent traversal and remote URLs are rejected.
+  Web follows system appearance by default. A host may call
+  `setColorScheme("light")`, `setColorScheme("dark")` or `setColorScheme("auto")`
+  on the handle returned by `mountSemantic`.
+
+Each section keeps one ordered item list. The optional `composition` tree
+indexes it in depth-first order. The [shared fixture](../ui/__snapshot__/composition.json)
+shows how text and alternative descriptions remain readable as ordinary rows
+for older hosts. Use `page.to_json_value()` or `present_layout(page)` to retain
+the tree. Each tree may have at most 512 nodes and 32 levels including the
+root. Sessions validate item references, image paths and numeric bounds.
+For charts, match the result of `@ui.chart(...)` and pass the `Ok` item to
+`@ui.item` to keep its existing actions.
+
 ### Measure responsive tracks
 
 Use [`page.measure(env)`](../ui/README.mbt.md#measure-a-grid) for section
@@ -477,16 +537,68 @@ moon run hosts/android/test-reading.mbtx progress
 
 ### Charts and vector drawings
 
-Use [`@ui.chart`](../ui/chart.mbt) for a single series of 1 to 256 signed
-`Int32` values. `Line` uses the minimum and maximum samples. `Area` and
-`Bars` include zero. A fixed `range=(low, high)` must include all samples
-and the baseline for filled charts. The result is `Err` for empty data or
-an invalid range. In an app, handle that case with an empty state.
+Use [`@ui.chart`](../ui/chart.mbt) for both numeric samples and
+[record-based comparisons](../ui/README.mbt.md#compare-series-on-a-shared-time-axis).
+Pass 1 to 256 rows. A numeric array gives one series with equally spaced
+samples by default. Choose `Line`, `Area`, `Bars` or `Scatter`.
 
 ```mbt
 @ui.chart("net", Literal("Net growth"), Literal("Up by 5 today"),
   [4, -2, 5], kind=Bars, range=(-8, 8))
 ```
+
+For records, derive `ToJson` and pass 1 to 8 named `@ui.Series` projections
+that return `Double`. Only the projected measurements and any actions you
+provide travel to the host. Each series owns its kind and color. Layers draw
+in declaration order. Put bars and fills before lines and points.
+
+| Goal | Options |
+| --- | --- |
+| Show irregular dates | Pass strictly increasing finite `x=row => row.time` and format short tick labels with `x_format`. The default X value is the zero-based row index. |
+| Compare scales | Set `axes=true`. Use `range` for integer Y bounds or `y_range` for fractional bounds. `x_range` fixes horizontal bounds. Set `right_axis=true` on a series to give it a separate Y scale with optional `right_range` and `right_format`. Keep at least one primary series. |
+| Adjust guides and captions | The grid defaults to four vertical intervals. Choose `intervals` from 1 to 12, `grid=false`, `legend=Top` or `Bottom`, `labels=true` for point values, and `y_format` for units. Supply localized names and formatted strings. |
+| Style lines and areas | Choose `curve=Linear`, `Stepped` or `Monotone`. Enable `dashed` or `markers` per series. |
+| Group or stack | Bars group automatically. Assign the same `stack` string to bars or areas of the same kind, axis and curve. Positive and negative totals accumulate separately. |
+| Leave gaps | Set `defined=row => row.plan is Some(_)`. The chart skips the accessor for missing values and breaks the path there. |
+| Inspect a column | Enable `tooltip=true` for the nearest X value on hover or tap. On the web, use the arrow keys to move and Escape to dismiss. |
+| Handle selection | Pass `on_select=row => @ui.ui_event(row.id)` to build an action for each row. This also enables tips. A click, tap or Enter on a selected web column runs its action. A session uses `activate` with the chart ID, the current revision and the zero-based row index as a string in `option`. |
+
+Set `zoom=true` to enable horizontal zoom, with dragging after zooming.
+Use the buttons or pinch, then press the displayed factor to reset.
+On the web, use the wheel, **+**, **−**, **0** and **Shift + Left/Right**.
+Set `zoom_y=true` to include the vertical axis and allow Up/Down.
+Set `pan=false` to disable dragging. The default maximum is 8×.
+`max_zoom` must be above 1 and at most 64. The viewport is local to
+each host. Zooming clips the existing geometry and ticks without
+resampling the data or changing selection indexes.
+
+For explicit paint order pass 1 to 64 entries in `layers`. The list replaces
+the default grid, axes and series order. Include each zero-based series
+once using `Data(i)`, or use `AllSeries` to paint the remaining series.
+Place `Grid` and `Axes` at most once each. `Band(low, high, paint)` and
+`Rule(y, paint)` use the primary Y scale. Labels render above the geometry.
+A `Draw` callback receives the plot bounds and a converter for both Y axes.
+`p.point(x, y, right_axis=true)` uses the secondary scale if present.
+Points clamp to the plot bounds. For example, to highlight the middle
+sample in `[1, 4, 2]` with `range=(0, 5)`, use
+
+```mbt
+layers=[
+  Grid, Band(1, 2, @ui.paint(0x41d8cf, opacity=18)), Data(0),
+  Rule(3, @ui.paint(0xc99436)),
+  Draw(p => {
+    let (x, y) = p.point(1, 4)
+    [@ui.dot(x, y, @ui.paint(0xc99436), radius=6)]
+  }),
+  Label(1, 4.5, "Peak"), Axes,
+]
+```
+
+Fixed ranges must enclose the data, cumulative totals and the zero baseline
+of bars and areas. Every active axis needs a finite measurement. Invalid
+inputs and drawings over the shape or point budget return `Err`. Handle
+that result in the view. For dense charts, reduce markers or aggregate
+samples before plotting. Use short labels and allow enough height for text.
 
 For a [custom drawing](../ui/README.mbt.md#draw-a-series-or-a-custom-path),
 give `@ui.graphic` a list of `stroke`, `fill` and `dot` shapes in paint
@@ -500,10 +612,11 @@ shapes and up to 4096 points.
 MoonBit computes the geometry once per change. SwiftUI Canvas, Compose
 and browser SVG render it. The title and summary are visible, localizable
 and read together by screen readers. Both are available from `content`,
-along with `shape_count` and the original `values` for charts. The group
-motion setting controls reveals. Reduced motion and rapid updates settle
-immediately. Drawings are read-only. Use a named button beside a plot
-for an action such as changing its time range.
+along with `shape_count`. Simple integer charts retain their original
+`values`. Detailed charts expose `x` and `series` with raw values and
+`null` gaps. The group motion setting controls reveals. Reduced motion and
+rapid updates settle immediately. Use an external control to change the
+time range. Custom vector drawings remain read-only.
 
 Try this [fixture](../ui/driver/fixtures/graphics/graphics.mbt) with
 [the CLI](./projects.md). The first command runs without a host. The
