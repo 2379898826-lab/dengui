@@ -45,8 +45,10 @@ and libraries on the first run. A worker compiles a single MoonBit function
 `view(Int32) -> Array[@ui.UiItem]` with the UI package available as `@ui`.
 The **阅读进度** and **响应式布局** examples use `view(Int32) -> @ui.UiLayout` so it can
 return a full page. In 阅读进度, select 在读, save the book with 收藏 and
-advance ten pages. The toggle and picker keep their semantic labels while
-MoonBit controls their appearance. In 响应式布局, click 登船, then expand the preview on a wide screen.
+advance ten pages. The column supplies a shared label builder and outline
+style. The toggle and next button override only the style. Try changing
+`.style(Outlined)` to `.style(Filled)` to restyle the picker while keeping
+the other controls intact. In 响应式布局, click 登船, then expand the preview on a wide screen.
 The two columns share available space and the visit count stays intact.
 The main theme control also switches the example between day and night art.
 Use integer `ui_event` payloads to replace the model. There is no package

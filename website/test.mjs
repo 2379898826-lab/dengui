@@ -162,6 +162,9 @@ try {
     await ready();
   }
   const saved = page.getByRole('switch',{name:'收藏'});
+  assert.equal(await saved.getAttribute('data-appearance'),'plain');
+  assert.equal(await page.getByRole('radio',{name:'未读',exact:true}).getAttribute('data-appearance'),'outlined');
+  assert.equal(await page.getByRole('button',{name:'再读 10 页'}).getAttribute('data-appearance'),'filled');
   await saved.click();
   await page.waitForSelector('#demo [role=switch][aria-checked=true]');
   await page.getByRole('radio',{name:'在读',exact:true}).click();

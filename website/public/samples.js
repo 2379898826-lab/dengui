@@ -98,11 +98,7 @@ export const samples = {
     id="star", title=Literal("收藏"),
     subtitle=None, checked=saved == 1,
     action=@ui.ui_event(pages * 2 + 1 - saved),
-  )).style(Plain).content(c =>
-    @ui.text("status", Literal(
-      if c.selected { "★ 已收藏" } else { "☆ 收藏" }
-    ), weight=600)
-  )
+  )).style(Plain)
   let status = if done { "已读" } else if pages > 0 {
     "在读"
   } else { "未读" }
@@ -114,7 +110,7 @@ export const samples = {
       value:pair.0, label:Literal(pair.0),
       action:@ui.ui_event(pair.1 * 2 + saved),
     }),
-  )).style(Outlined).content(c => c.label())
+  ))
   let progress = @ui.progress(
     "progress", Literal("阅读进度"),
     completed=pages, total=100,
@@ -130,6 +126,17 @@ export const samples = {
     picker,
     @ui.item(Button(next)).style(Filled),
   ], gap=16).padding(x=12, y=12)
+    // 整组共享标签和描边样式，收藏与翻页按钮各自覆盖样式。
+    .style(Outlined)
+    .content(c => {
+      if c.kind is Toggle {
+        @ui.text(c.id, Literal(
+          if c.selected { "★ 已收藏" } else { "☆ 收藏" }
+        ), weight=600)
+      } else {
+        c.label()
+      }
+    })
   @ui.ui_page("demo", Literal("Preview"), [
     @ui.compose("reading", card),
   ])
