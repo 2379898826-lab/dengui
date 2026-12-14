@@ -87,23 +87,53 @@ export const samples = {
     Button(reset),
   ]
 }`],
-  reading: ['阅读进度', `fn view(pages : Int32) -> Array[@ui.UiItem] {
-  let goal = 100
-  let done = pages >= goal
-  [
-    @ui.ui_row("book", Literal("月亮与六便士"),
-      subtitle=Literal("今日阅读目标")),
-    @ui.progress("progress", Literal("阅读进度"),
-      completed=pages, total=goal,
-      label=Literal(pages.to_string() + " 页")),
-    Button(@ui.ui_button(
-      "next",
-      Literal(if done { "重新开始" } else { "再读 10 页" }),
-      @ui.ui_event(if done { 0 } else { pages + 10 }),
-      role=Primary,
-    )),
-  ]
-}`],
+  reading: ['阅读进度', `fn view(state : Int32) -> @ui.UiLayout {
+  // Playground 用一个整数保存页数和收藏标记。
+  let pages = state / 2
+  let saved = state % 2
+  let done = pages == 100
+  let book = @ui.text("book",
+    Literal("月亮与六便士"), size=22, weight=700)
+  let star = @ui.item(Toggle(
+    id="star", title=Literal("收藏"),
+    subtitle=None, checked=saved == 1,
+    action=@ui.ui_event(pages * 2 + 1 - saved),
+  )).style(Plain).content(c =>
+    @ui.text("status", Literal(
+      if c.selected { "★ 已收藏" } else { "☆ 收藏" }
+    ), weight=600)
+  )
+  let status = if done { "已读" } else if pages > 0 {
+    "在读"
+  } else { "未读" }
+  let choices = [("未读", 0), ("在读", 50), ("已读", 100)]
+  let picker = @ui.item(Picker(
+    id="status", title=Literal("阅读状态"),
+    selected=status, style=Segmented,
+    options=choices.map(pair => @ui.UiOption::{
+      value:pair.0, label:Literal(pair.0),
+      action:@ui.ui_event(pair.1 * 2 + saved),
+    }),
+  )).style(Outlined).content(c => c.label())
+  let progress = @ui.progress(
+    "progress", Literal("阅读进度"),
+    completed=pages, total=100,
+    label=Literal(pages.to_string() + " / 100 页"),
+  )
+  let next = @ui.ui_button("next",
+    Literal(if done { "已读完" } else { "再读 10 页" }),
+    @ui.ui_event(state + 20), disabled=done,
+  )
+  let card = @ui.column([
+    @ui.row([book.grow(), star], gap=6),
+    @ui.item(progress),
+    picker,
+    @ui.item(Button(next)).style(Filled),
+  ], gap=16).padding(x=12, y=12)
+  @ui.ui_page("demo", Literal("Preview"), [
+    @ui.compose("reading", card),
+  ])
+}`, 'layout'],
   layout: ['响应式布局', `fn view(n : Int32) -> @ui.UiLayout {
   let ink = @ui.paint(0x234960, dark=0xb5dafa)
   let scene = @ui.image(

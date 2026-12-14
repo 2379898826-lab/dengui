@@ -157,10 +157,28 @@ try {
   await page.mouse.move(box.x+box.width*0.52,box.y+80);
   assert(await page.locator('#demo .du-chart-tip').isVisible());
   await click('Reset zoom');
-  for (const sample of ['堆叠柱图','自定义图层','阅读进度','计数器']) {
+  for (const sample of ['堆叠柱图','自定义图层','阅读进度']) {
     await click(sample);
     await ready();
   }
+  const saved = page.getByRole('switch',{name:'收藏'});
+  await saved.click();
+  await page.waitForSelector('#demo [role=switch][aria-checked=true]');
+  await page.getByRole('radio',{name:'在读',exact:true}).click();
+  await page.waitForSelector('#demo [role=progressbar][aria-valuenow="50"]');
+  await click('再读 10 页');
+  await page.waitForSelector('#demo [role=progressbar][aria-valuenow="60"]');
+  assert.equal(await saved.getAttribute('aria-checked'),'true');
+  await capture('controls');
+  await page.getByRole('radio',{name:'已读',exact:true}).click();
+  await page.getByRole('button',{name:'已读完'}).waitFor();
+  assert(await page.getByRole('button',{name:'已读完'}).isDisabled());
+  await page.setViewportSize({width:320,height:710});
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
+  assert(await page.locator('#output').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.setViewportSize({width:1440,height:960});
+  await click('计数器');
+  await ready();
   await click('加一');
   await page.locator('#demo').getByText('1',{exact:true}).waitFor();
   await page.fill('#source',(await page.inputValue('#source')).replace('加一','增量'));
