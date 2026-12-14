@@ -58,3 +58,9 @@ pub fn rows(
 pub fn debug(raw : String) -> String {
   @bridge.debug(raw)
 }
+
+///|
+#export_name("sectionEvent")
+pub fn section_event(id : String) -> String {
+  Json(@ui.ui_event(Event::ScrollTo(id)).event_json.unwrap()).stringify()
+}

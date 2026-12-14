@@ -34,18 +34,22 @@ a:hover {color:var(--du-accent)}
 a:focus-visible,button:focus-visible {outline:3px solid var(--du-accent);outline-offset:3px}
 #home h2:not(.du-node) {color:var(--du-ink);font-size:clamp(1.5rem,2.4vw,2rem);font-weight:720;margin:0;letter-spacing:-.035em}
 #home p:not(.du-node) {color:var(--du-muted);line-height:1.85}
+#home > .du-screen[data-du-navigation=top] {display:block;height:auto}
+#home > .du-screen > .du-page {height:auto;overflow:visible}
+#home #header .du-list {container-type:normal}
+#home #header button.icon-only {width:44px;min-height:44px;padding:0;background:none;border:none;color:var(--du-muted);display:inline-flex;align-items:center;justify-content:center}
+#home #header button.icon-only:hover {background:var(--pale)}
 #home #header {
-  position:sticky;top:0;z-index:15;height:var(--bar);width:100%;display:flex;
+  overflow:visible;position:sticky;top:0;z-index:15;height:var(--bar);width:100%;display:flex;
   justify-content:space-between;align-items:center;padding-inline:calc((100% - var(--width))/2);
   background:color-mix(in srgb,var(--paper) 95%,transparent);backdrop-filter:blur(18px);border-bottom:1px solid var(--line)
 }
-#header .du-list,#footer .du-list,#playground .du-list,#feedback .du-list {display:flex;align-items:center}
+#header .du-list > .du-node,#footer .du-list,#playground .du-list,#feedback .du-list {display:flex;align-items:center}
 #logo,#back {font:750 1.78rem/1 system-ui,sans-serif;letter-spacing:-.06em;color:var(--du-ink)}
 #logo img,#back img {height:38px;width:34px}
-#nav .du-list {gap:clamp(18px,2.8vw,44px)}
-#nav a {min-height:46px;color:var(--du-muted);font-size:.97rem;font-weight:520}
+#header .du-group,#header .du-list {width:100%}
+#nav a {min-height:46px;padding:0;white-space:nowrap;background:none;color:var(--du-muted);font-size:.97rem;font-weight:520}
 #nav a[aria-current],#nav a:hover {color:var(--du-accent)}
-#tools .du-list {gap:14px}
 #github {font-weight:620;font-size:.94rem;border-left:1px solid var(--line);padding-left:22px}
 #home #header #menu,#theme .icon:last-child,[data-theme=dark] #theme .icon:first-child,
 :is(#menu,#expand) .icon:last-child,#menu[aria-expanded=true] .icon:first-child,.expanded #expand .icon:first-child {display:none}
@@ -160,7 +164,6 @@ a:focus-visible,button:focus-visible {outline:3px solid var(--du-accent);outline
 #home #footer #auto[aria-pressed=true] {color:var(--du-accent)}
 @media(max-width:1050px) {
   :root {--width:91vw}
-  #nav .du-list {gap:18px}
   #intro .du-list {max-width:395px}
   #home #description {font-size:1.04rem}
   #intro::before {background-size:cover;background-position:60% center}
@@ -173,11 +176,10 @@ a:focus-visible,button:focus-visible {outline:3px solid var(--du-accent);outline
   #home #header {gap:0}
   #logo {font-size:1.5rem}
   #logo img {height:33px;width:29px}
-  #tools .du-list {gap:6px}
   #github {padding:0 6px;border:0;font-size:.88rem}
   #home #header #menu {display:inline-flex}
-  #nav {display:none;position:absolute;top:100%;left:0;right:0;height:auto;max-height:calc(100vh - var(--bar));max-height:calc(100dvh - var(--bar));overflow-y:auto;overscroll-behavior:contain;background:var(--paper);padding:8px 5vw 16px;border-bottom:1px solid var(--line);box-shadow:0 15px 18px #0f1b2810}
-  #nav.open,#nav .du-list {display:block}
+  #nav {display:none;position:absolute;top:100%;left:0;right:0;height:auto;max-height:calc(100vh - var(--bar));max-height:calc(100dvh - var(--bar));overflow-y:auto;overscroll-behavior:contain;background:var(--paper);padding:8px 5vw 16px!important;border-bottom:1px solid var(--line);box-shadow:0 15px 18px #0f1b2810}
+  #nav.open {display:block}
   #nav a {display:flex;justify-content:start;min-height:46px}
   #home #headline {font-size:2.95rem}
   #intro .du-list {max-width:365px;column-gap:12px}

@@ -56,29 +56,49 @@ let commands =
   #|"$DENGUI" build web
 
 ///|
-fn header(dark : Bool) -> @ui.UiGroup {
-  @ui.grid(
-    [
-      @ui.ui_section("brand", [link("logo", "dengui", "#home")]),
-      @ui.ui_section("nav", [
-        link("home-link", "首页", "#home"),
-        link("lab-link", "Playground", "#playground"),
-        link("features-link", "框架特性", "#features"),
-        link("examples-link", "示例", "#examples"),
-        link("docs-link", "文档", "#start"),
-      ]),
-      @ui.ui_section("tools", [
-        if dark {
-          button("theme", "切换到浅色", Appearance("light"))
-        } else {
-          button("theme", "切换到深色", Appearance("dark"))
-        },
-        link("github", "GitHub", repo),
-        button("menu", "导航菜单", Menu),
-      ]),
-    ],
-    columns=3,
+fn header(m : Model, env : @core.Environment) -> @ui.UiNavigation {
+  let theme = if scheme(m, env) == "dark" {
+    button("theme", "切换到浅色", Appearance("light"))
+  } else {
+    button("theme", "切换到深色", Appearance("dark"))
+  }
+  let links = [
+    ("home", "首页"),
+    ("playground", "Playground"),
+    ("features", "框架特性"),
+    ("examples", "示例"),
+    ("start", "文档"),
+  ]
+  let routes = links.map(pair => {
+    @ui.destination("to-" + pair.0, Literal(pair.1), Visit(pair.0))
+  })
+  @ui.navigation(
+    "header",
+    Literal("主导航"),
+    routes,
+    selected="to-" + m.location,
+    env~,
   )
+  .style(TopBar)
+  .content(entries => {
+    @ui.row([
+      @ui.item(link("logo", "dengui", "#home")),
+      @ui.spacer(),
+      @ui.row(
+        entries.map(it => it.label()),
+        gap=@ui.responsive(env, compact=12, medium=18, expanded=32),
+      ),
+      @ui.spacer(),
+      @ui.row(
+        [
+          @ui.item(theme),
+          @ui.item(link("github", "GitHub", repo)),
+          @ui.item(button("menu", "导航菜单", Menu)),
+        ],
+        gap=6,
+      ),
+    ])
+  })
 }
 
 ///|
@@ -306,7 +326,7 @@ let gallery : @ui.UiGroup = {
 
 ///|
 fn view(m : Model, env : @core.Environment) -> @ui.UiLayout {
-  let groups = [header(scheme(m, env) == "dark"), hero()]
+  let groups = [hero()]
   groups.append(playground(m))
   groups.push(features(env))
   groups.push(
@@ -347,5 +367,11 @@ fn view(m : Model, env : @core.Environment) -> @ui.UiLayout {
       ]),
     ]),
   )
-  @ui.ui_page("website", Literal("dengui"), groups, style=site_style)
+  @ui.ui_page(
+    "website",
+    Literal("dengui"),
+    groups,
+    style=site_style,
+    navigation=header(m, env),
+  )
 }

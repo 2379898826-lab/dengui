@@ -66,22 +66,26 @@ const html = document.documentElement;
 bundle.configure(JSON.stringify(catalog),html.dataset.theme || 'auto');
 const core = createDengCore(bundle);
 const root = byId('home');
-mountSemantic(root,core,'main',{renderRow});
+mountSemantic(root,core,'main',{
+  renderRow,
+  destinationHref: id => '#'+id.slice(3),
+});
 core.startBrowser();
 const shell = root.querySelector('.du-layout');
 for (const section of shell.querySelectorAll(':scope > .du-grid > section')) {
   section.id = section.dataset.duSection;
 }
-const nav = byId('nav');
-nav.setAttribute('role','navigation');
-byId('brand').parentElement.id = 'header';
+const header = root.querySelector('nav.du-navigation');
+header.id = 'header';
+const nav = header.querySelector('.du-destination').closest('[data-du-node=row]');
+nav.id = 'nav';
 byId('editor').parentElement.id = 'workbench';
 byId('sample-0').parentElement.id = 'gallery';
 byId('playground').querySelector('h2').prepend(icon('code'));
 const tabs = byId('playground').querySelector('.du-list');
 const glyphs = {menu:'bars',run:'play',expand:'max',copyCode:'copy',restore:'reset',copyCommands:'copy'};
 core.subscribeSlice('main',() => {
-  for (const button of shell.querySelectorAll('.du-list > button[data-du-id]:not([id])')) {
+  for (const button of root.querySelectorAll(':is(.du-list,#header .du-node) > button[data-du-id]:not([id])')) {
     if (button.closest('#demo')) continue;
     const id = button.id = button.dataset.duId;
     const glyph = glyphs[id];
@@ -241,9 +245,8 @@ function updateNav() {
   for (const link of links) {
     if (atEnd || byId(link.hash.slice(1)).getBoundingClientRect().top <= 150) current = link;
   }
-  for (const link of links) {
-    if (link === current) link.setAttribute('aria-current','location');
-    else link.removeAttribute('aria-current');
+  if (!current.hasAttribute('aria-current')) {
+    core.dispatch(JSON.parse(bundle.sectionEvent(current.hash.slice(1))));
   }
 }
 window.addEventListener('scroll',updateNav,{passive:true});

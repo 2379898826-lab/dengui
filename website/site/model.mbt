@@ -12,6 +12,7 @@ priv struct Model {
   samples : Array[Sample]
   drafts : Array[String]
   selected : Int32
+  location : String
   menu : Bool
   expanded : Bool
   preference : String
@@ -27,6 +28,8 @@ priv enum Event {
   Run
   Restore
   Menu
+  Visit(String)
+  ScrollTo(String)
   Dismiss
   Expand
   Appearance(String)
@@ -39,6 +42,7 @@ fn initial(samples : Array[Sample], preference : String) -> Model {
     samples,
     drafts: samples.map(s => s.source),
     selected: 0,
+    location: "home",
     menu: false,
     expanded: false,
     preference,
@@ -57,6 +61,12 @@ fn Model::edit(self : Model, source : String) -> Model {
 ///|
 fn update(event : Event, m : Model) -> @core.UpdateResult[Model, Event] {
   let next = match event {
+    Visit(id) | ScrollTo(id) => {
+      guard id is ("home" | "playground" | "features" | "examples" | "start") else {
+        return @core.pure(m)
+      }
+      { ..m, location: id, menu: m.menu && event is ScrollTo(_), }
+    }
     Menu => { ..m, menu: !m.menu, }
     Dismiss => { ..m, menu: false, expanded: false, }
     Expand => { ..m, expanded: !m.expanded, menu: false, }

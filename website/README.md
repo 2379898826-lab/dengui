@@ -10,8 +10,11 @@ selected example, per-example drafts and execution requests via `@ui.app`.
 The Web host mounts that page into the empty root in `public/index.html`.
 `public/app.js` provides anchor and brand rendering, editor
 highlighting, clipboard access and an isolated worker for previewing code.
-The dropdown menu is a section with browser anchors and a dengui button,
-so direct links and browser history work. Light and dark palettes use
+The header is a single `@ui.navigation` with `.style(TopBar)` and a custom
+`.content` row. The logo, theme control and mobile menu button sit beside
+five destinations. The browser adapter maps those destinations to fragment
+links and reports visible sections to the reducer for scroll highlighting.
+Direct links and browser history work with the same controls. Light and dark palettes use
 `UiStyle`, paired chart paints and two landscape assets. The header toggle
 persists only the explicit theme in `localStorage`. The footer control
 restores the live system setting.
