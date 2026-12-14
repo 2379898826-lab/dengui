@@ -14,6 +14,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DengSemanticUITest {
+  @Test fun customNavigationSeparatesDestinationsFromAccessoryControls() {
+    val raw = JSONObject(java.io.File("../../../ui/__snapshot__/navigation_content.json").readText())
+    val screen = DengUiScreen.fromJson(raw)
+    val routes = requireNotNull(screen.destinations())
+    assertTrue(routes.top && !routes.rail)
+    assertEquals(listOf("shop", "cart", "later"), routes.buttons.map { it.id })
+    assertEquals("cart", routes.spec.selected)
+    assertTrue(routes.buttons.last().disabled)
+    assertTrue(screen.copy(navigation = routes.spec.copy(style = "sidebar")).destinations() == null)
+    assertTrue(screen.copy(navigation = routes.spec.copy(destinations = listOf("cart", "unknown"))).destinations() == null)
+  }
+
   @Test fun compositionUsesExistingItemsAndValidatesReferences() {
     val page = JSONObject(java.io.File("../../../ui/__snapshot__/composition.json").readText())
     val raw = page.getJSONArray("sections").getJSONObject(0)

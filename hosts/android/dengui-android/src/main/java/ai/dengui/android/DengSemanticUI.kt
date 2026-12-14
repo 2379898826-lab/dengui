@@ -984,6 +984,8 @@ data class DengUiScreen(
           it.opt("section") as? String ?: return@let null,
           it.opt("selected") as? String ?: return@let null,
           it.exactInt("rail_width") ?: return@let null,
+          it.opt("style") as? String,
+          it.optJSONArray("destinations")?.let { ids -> List(ids.length()) { i -> ids.getString(i) } },
         )
       },
     )
@@ -1433,6 +1435,9 @@ private fun DengScreenContent(
       modifier = modifier.then(controlIDs).fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding(),
       style = style, destinations = remember(screen) { screen.destinations() },
       resolveText = resolveText, activate = executeOrConfirm,
+      accessory = { item ->
+        DengSemanticItemView(item, resolveText, avatarContent, onTrigger = executeOrConfirm)
+      },
     ) {
       DengStyledPane(screen, style, Modifier.weight(1f), bottomContentPadding, resolveText,
         avatarContent, executeOrConfirm, pageRows) { action, cache, index ->

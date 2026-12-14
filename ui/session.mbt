@@ -107,7 +107,9 @@ fn UiSession::index(self : UiSession) -> Unit {
             add_button_target(self.targets, b)
           }
         }
-        Button(b) if section_index == 0 && navigation is Some(nav) =>
+        Button(b) if section_index == 0 &&
+          navigation is Some(nav) &&
+          nav.includes(b.id) =>
           self.targets[(b.id, None)] = {
             role: "destination",
             label: b.label,

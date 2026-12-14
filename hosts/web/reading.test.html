@@ -156,6 +156,54 @@ function checkSharedGrid() {
   }
 }
 
+function checkNavigationContent() {
+  const page = structuredClone(fixtures.navigation_content);
+  const app = get('#app');
+  let send, last;
+  const host = mountSemantic(app, {
+    subscribeSlice(_, cb) {
+      send = () => cb(structuredClone(page));
+      send();
+      return () => {};
+    },
+    dispatch(value) { last = value.event; },
+  }, 'store');
+  const nav = app.querySelector('nav');
+  const shop = nav.querySelector('[data-du-id=shop]');
+  const cart = nav.querySelector('[data-du-id=cart]');
+  const account = nav.querySelector('[data-du-id=account]');
+  check(nav.querySelectorAll('.du-destination').length === 3 &&
+    cart.getAttribute('aria-current') === 'page' && !account.matches('.du-destination'), 'custom roles');
+  cart.focus();
+  cart.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight',bubbles:true}));
+  check(document.activeElement === shop, 'skip disabled and accessory');
+  shop.click();
+  check(last === 1, 'custom destination event');
+  page.navigation.selected = 'shop';
+  send();
+  account.click();
+  check(last === 4 && shop.isConnected && !cart.hasAttribute('aria-current'), 'accessory action');
+  for (const [style,width,placement] of [
+    ['sidebar',208,'rail'], ['rail',80,'rail'], ['tabs',0,'top'], ['bottom',0,'bar'], ['menu',0,'top']
+  ]) {
+    Object.assign(page.navigation,{style,rail_width:width});
+    send();
+    check(nav.parentNode.dataset.duNavigation === placement &&
+      nav.querySelector('[aria-current]') === shop, 'reflow '+style);
+  }
+  nav.querySelector('summary').click();
+  check(nav.querySelector('details').open, 'open menu');
+  cart.click();
+  check(last === 2 && !nav.querySelector('details').open, 'close menu on activation');
+  delete page.sections[0].composition;
+  delete page.navigation.destinations;
+  delete page.navigation.style;
+  page.sections[0].items = page.sections[0].items.filter(it => ['shop','cart','later'].includes(it.button?.id));
+  send();
+  check(!nav.querySelector('details') && nav.querySelector('[aria-current]') === shop, 'return to automatic');
+  host.destroy();
+}
+
 function checkComposition() {
   const page = structuredClone(fixtures.composition);
   const app = get('#app');
@@ -1024,6 +1072,7 @@ try {
   check(!journal.inspect().ok && !get('.du-screen'), 'unmount');
   checkTextField();
   checkProgress();
+  checkNavigationContent();
   checkComposition();
   checkGraphic();
   checkPageSource();

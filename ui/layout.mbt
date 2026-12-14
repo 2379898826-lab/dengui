@@ -150,7 +150,18 @@ pub fn ui_page(
   let trees : Map[Int32, NodeSpec] = Map([])
   let theme = if style.valid() { style } else { UiStyle::default() }
   if navigation is Some(nav) {
-    sections.push(nav.section)
+    if nav.custom is Some(group) && group.tree is Some(tree) {
+      trees[0] = tree
+      sections.push(group.sections[0])
+    } else {
+      sections.push(
+        ui_section(
+          nav.spec.section,
+          nav.buttons.map(b => Button(b)),
+          header=Some(nav.title),
+        ),
+      )
+    }
     specs.push({
       count: 1,
       columns: 1,
@@ -239,7 +250,9 @@ pub fn[Event : ToJson] UiLayout::present_detail(
   let content = min_column.unwrap_or(s.min_column).clamp(min=120, max=2048)
   let pane = content.to_double() * env.font_scale.max(1.0) +
     2.0 * s.inset.to_double()
-  let rail = self.navigation.map(nav => nav.rail_width).unwrap_or(0)
+  let rail = self.navigation
+    .map(nav => nav.width(env.safe_width(), env.font_scale))
+    .unwrap_or(0)
   let split = env.safe_width() - rail.to_double() >=
     2.0 * pane + s.gap.to_double() &&
     pane <= s.max_width.to_double()
@@ -500,7 +513,6 @@ fn UiSession::install_layout(
 ) -> Result[Unit, String] {
   for index, tree in page.trees {
     guard index < page.screen.sections.length() &&
-      !(index == 0 && page.navigation is Some(_)) &&
       tree.valid(page.screen.sections[index].items) else {
       return Err("invalid section composition")
     }

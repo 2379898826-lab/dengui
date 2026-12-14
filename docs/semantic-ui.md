@@ -10,6 +10,26 @@ The generated project uses `@ui.app` and a single MoonBit page.
 | A form | [Typed events](#typed-events), [controlled inputs](#controlled-text-fields), [draft recovery](../ui/README.mbt.md#save-a-draft-across-restarts) |
 | An automated check | [Commands](#headless-and-web-commands), [motion frames](#inspecting-a-motion-frame), [rendered windows](./projects.md#verify-several-windows) |
 
+## Component design principle
+
+**Declare meaning once. Let the host provide a default appearance and let
+the application progressively take control of presentation.**
+
+1. Describe identity, labels, state, available actions and accessibility in
+   MoonBit. The reducer decides whether an action changes the model.
+2. Supply an adaptive default. A style can change placement and appearance
+   without changing the action, selection, or identity of a control.
+3. When presets are insufficient, let the application compose the original
+   controls into its own view. Keep validation, disabled states, focus,
+   keyboard operation and accessibility attached to those controls.
+   Resizing or restyling must never synthesize user actions.
+
+Apply this principle when evolving buttons, pickers, toggles, progress
+indicators and charts. Navigation below is the first implementation.
+For example, changing a destination from a bottom bar item to a sidebar
+item preserves its ID and event. A theme switch beside it remains a regular
+button and cannot become the selected destination.
+
 ## Run one screen on four platforms
 
 The [Reading Journal](../demos/reading/reading.mbt) emits a `journal` slice from a pure MoonBit reducer.
@@ -318,8 +338,8 @@ path works for any styled semantic app. The command is read-only.
 
 ## Adaptive navigation
 
-Keep the current destination in the reducer. Pass the same environment to
-[`navigation`](../ui/navigation.mbt) and `present_detail`. The screen ID
+Keep the current destination in the reducer. [`navigation`](../ui/navigation.mbt)
+is the single entry point for all placements. The screen ID
 can be independent of selection. The [complete example](../ui/driver/fixtures/navigation/navigation.mbt)
 uses three routes and keeps the saved story and profile text in one model.
 
@@ -340,6 +360,63 @@ dispatches a typed event and the next page sets selection. For a confirmed
 transition, use `ui_button` with a confirmed action in the same array.
 Keep destructive operations in the page. A modal sheet or pending confirmation
 blocks the navigation controls. A split view keeps them available.
+
+### Choosing a presentation
+
+`@ui.app` and `@ui.stored_app` resolve placement with the current window.
+When serializing a page directly or using an explicit selector, supply
+`env~` to `navigation` and include width, safe area and font scale in the
+selector if they affect the result. Use the same environment for
+`present_detail`.
+
+| Style | Presentation |
+| --- | --- |
+| `Automatic` (default) | Bottom bar or leading sidebar according to the window |
+| `TopBar` | Horizontal controls above the page |
+| `BottomBar` | Horizontal controls below the page |
+| `Sidebar` | Leading column with space for labels, 208–320 logical units |
+| `Rail` | Compact leading column, 80–128 logical units |
+| `Tabs` | Tab strip above the page |
+| `Menu` | A disclosure above the page, named by the navigation title |
+
+Choose a style directly or use the shared breakpoints. The destination
+list stays the same across presentations.
+
+```mbt
+let placed = nav.style(@ui.responsive(env, compact=Menu, medium=TopBar, expanded=Sidebar))
+```
+
+For a custom layout use the interactive label once per destination.
+`entry.id`, `entry.selected` and `entry.disabled` are available to the builder.
+Use `@ui.item` for independent controls. The original destination retains
+its label, icon, disabled state and action. Missing and repeated routes
+fail session validation. The builder runs in MoonBit and sends a layout
+tree with references to the existing section items.
+
+```mbt
+let header = nav.style(TopBar).content(entries => {
+  @ui.row([
+    @ui.text("brand", Literal("Journal"), weight=700),
+    @ui.spacer(),
+    @ui.row(entries.map(entry => entry.label()), gap=12),
+    @ui.spacer(),
+    @ui.item(Button(theme_button)),
+  ])
+})
+let page = @ui.ui_page(id, title, groups, navigation=header)
+```
+
+Style controls placement. Custom content controls the arrangement inside
+that space. Choose a compatible row or column when switching placements.
+See the [website header](../website/site/view.mbt) and the
+[shared navigation fixture](../ui/__snapshot__/navigation_content.json).
+The Web host accepts `destinationHref(id)` for local fragment targets
+such as `#examples`. Enabled links use native browser history and expose
+`aria-current="location"`. Buttons that require confirmation keep their
+normal action path. The application can update selection as sections scroll
+into view.
+
+### Automatic placement
 
 MoonBit places the rail at a safe width of `1024 × max(1, font_scale)`.
 It reserves `208 × max(1, font_scale)` logical units rounded up, capped at 320.
@@ -362,8 +439,8 @@ exposes a selectable group of tabs. On Web, the named navigation landmark
 uses `aria-current="page"`. Arrow keys follow the bar or rail direction,
 Home and End move to the first and last enabled destinations, and Enter
 or Space activates the focused button. Reduced motion disables the
-selection transition. The first section remains an ordinary group of
-buttons for renderers that ignore the navigation extension. Use icons
+selection transition. The first section keeps the original controls for renderers that ignore
+the navigation extension. Use icons
 supported by those renderers when mixing SDK versions.
 
 ```sh

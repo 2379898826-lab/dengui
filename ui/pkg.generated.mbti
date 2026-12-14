@@ -44,7 +44,7 @@ pub fn item(UiItem) -> UiNode
 
 pub fn motion(Int32, Array[UiEffect], curve? : UiCurve) -> UiMotion
 
-pub fn navigation(String, UiText, Array[UiButton], selected~ : String, env~ : @core.Environment) -> UiNavigation
+pub fn navigation(String, UiText, Array[UiButton], selected~ : String, env? : @core.Environment) -> UiNavigation
 
 pub fn navigation_rail_width(@core.Environment) -> Int32
 
@@ -255,6 +255,14 @@ pub(all) enum UiCurve {
   EaseInOut
 }
 
+pub struct UiDestination {
+  id : String
+  selected : Bool
+  disabled : Bool
+  // private fields
+}
+pub fn UiDestination::label(Self) -> UiNode
+
 #derive(Eq, @debug.Debug)
 pub(all) enum UiEffect {
   Fade
@@ -412,6 +420,18 @@ pub struct UiMotionFrame {
 
 pub struct UiNavigation {
   // private fields
+}
+pub fn UiNavigation::content(Self, (Array[UiDestination]) -> UiNode) -> Self
+pub fn UiNavigation::style(Self, UiNavigationStyle) -> Self
+
+pub(all) enum UiNavigationStyle {
+  Automatic
+  TopBar
+  BottomBar
+  Sidebar
+  Rail
+  Tabs
+  Menu
 }
 
 pub struct UiNode {

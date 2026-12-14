@@ -151,11 +151,13 @@ internal fun DengComposition(
       n.children.forEach { DengComposition(it, label, render = render) }
     }
     "column" -> NodeColumn(n, n.align, label, box, render)
-    "row" -> BoxWithConstraints(box.fillMaxWidth()) {
+    // A nested row with no growing children uses its intrinsic width.
+    // This leaves room for siblings such as a trailing theme control.
+    "row" -> BoxWithConstraints(box) {
       if (maxWidth < n.below.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) {
         NodeColumn(n, "stretch", label, Modifier.fillMaxWidth(), render)
       } else {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(n.gap.dp),
+        Row(horizontalArrangement = Arrangement.spacedBy(n.gap.dp),
           verticalAlignment = when (n.align) {
             "center" -> Alignment.CenterVertically
             "end" -> Alignment.Bottom

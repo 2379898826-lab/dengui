@@ -714,7 +714,9 @@ private struct DengNodeLayout: Layout {
     }
     let total = cells.reduce(gaps) { $0 + (row ? $1.width : $1.height) }
     let cross = cells.map { row ? $0.height : $0.width }.max() ?? 0
-    let size = CGSize(width: width ?? (row ? total : cross), height: row ? cross : total)
+    // A nested row of fixed controls must leave space for its siblings.
+    let fit = row && growing == 0 && node.below == 0
+    let size = CGSize(width: fit ? total : (width ?? (row ? total : cross)), height: row ? cross : total)
     var cursor: CGFloat = 0
     let frames = cells.map { cell -> CGRect in
       let extra = row ? size.height - cell.height : size.width - cell.width
@@ -747,6 +749,15 @@ private struct DengNodeView: View {
   let render: (DengUiItem) -> AnyView
   @Environment(\.colorScheme) private var scheme
   @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+  init(node: DengNode, items: [DengUiItem],
+       resolve: @escaping (String, [String: String]) -> String,
+       render: @escaping (DengUiItem) -> AnyView) {
+    self.node = node
+    self.items = items
+    self.resolve = resolve
+    self.render = render
+  }
 
   private func paint(_ p: DengNode.Paint?) -> Color {
     guard let p else { return .clear }
@@ -1019,9 +1030,21 @@ extension Color {
 struct DengUiNavigation: Codable, Equatable, Sendable {
   let section, selected: String
   let railWidth: Int
+  var style: String? = nil
+  var destinations: [String]? = nil
+
+  var validPlacement: Bool {
+    switch style {
+    case nil: return railWidth == 0 || (208...320).contains(railWidth)
+    case "sidebar": return (208...320).contains(railWidth)
+    case "rail": return (80...128).contains(railWidth)
+    case "tabs", "top", "bottom", "menu": return railWidth == 0
+    default: return false
+    }
+  }
 
   private enum CodingKeys: String, CodingKey {
-    case section, selected
+    case section, selected, style, destinations
     case railWidth = "rail_width"
   }
 }
@@ -1030,7 +1053,9 @@ struct DengUiDestinations {
   let spec: DengUiNavigation
   let title: DengUiText
   let buttons: [DengUiButton]
+  let section: DengUiSection
   var rail: Bool { spec.railWidth > 0 }
+  var top: Bool { spec.style == "top" || spec.style == "tabs" || spec.style == "menu" }
 }
 
 struct DengUiLabels: Codable, Equatable, Sendable {
@@ -1105,16 +1130,26 @@ struct DengUiScreen: Codable, Equatable, Sendable, Identifiable {
           group.count == 1, group.columns == 1, group.valid,
           let section = sections.first, nav.section == section.id, let title = section.header,
           section.footer == nil, section.items.count >= 2,
-          nav.railWidth == 0 || (208...320).contains(nav.railWidth) else { return nil }
+          nav.validPlacement,
+          (nav.destinations == nil) == (section.composition == nil) else { return nil }
+    let expected = nav.destinations.map { Set($0) }
+    if let expected {
+      guard expected.count >= 2, expected.count == nav.destinations?.count,
+            section.checkedComposition != nil else { return nil }
+    }
     var buttons = [DengUiButton]()
     var ids = Set<String>()
     for item in section.items {
+      if let expected {
+        guard case .button(let button) = item, expected.contains(button.id) else { continue }
+      }
       guard case .button(let b) = item, !b.id.isEmpty, ids.insert(b.id).inserted,
             b.role != .destructive else { return nil }
       buttons.append(b)
     }
     guard buttons.contains(where: { $0.id == nav.selected && !$0.disabled }) else { return nil }
-    return DengUiDestinations(spec: nav, title: title, buttons: buttons)
+    if let expected, ids != expected { return nil }
+    return DengUiDestinations(spec: nav, title: title, buttons: buttons, section: section)
   }
 
   func groups(width: CGFloat, scale: CGFloat, reduceMotion: Bool) -> [DengUiSectionGroup] {
@@ -1700,15 +1735,17 @@ struct DengSemanticListView: View {
     if let routes = screen.destinations {
       let controls = DengNavigationView(
         routes: routes, style: style, palette: palette, scale: scale,
-        resolveText: resolveText, onTrigger: handleAction
+        resolveText: resolveText, onTrigger: handleAction,
+        accessory: { item in AnyView(semanticRow(item, palette: palette, motion: nil)) }
       )
       // The same page subtree stays mounted through bar/rail changes.
       VStack(spacing: 0) {
+        if routes.top { controls }
         HStack(spacing: 0) {
           if routes.rail { controls }
           panes.id(routes.spec.selected)
         }
-        if !routes.rail { controls }
+        if !routes.rail && !routes.top { controls }
       }
     } else {
       panes
@@ -1949,10 +1986,49 @@ private struct DengNavigationView: View {
   let onTrigger: (DengUiAction) -> Void
   @Environment(\.dengReduceMotion) private var reduceMotion
 
+  let accessory: (DengUiItem) -> AnyView
+  @State private var expanded = false
+
+  @ViewBuilder private var custom: some View {
+    if let tree = routes.section.checkedComposition {
+      DengNodeView(node: tree, items: routes.section.items, resolve: resolveText) { item in
+        if case .button(let button) = item, routes.spec.destinations?.contains(button.id) == true {
+          return AnyView(destination(button))
+        }
+        return accessory(item)
+      }
+    }
+  }
+
   var body: some View {
+    if routes.spec.style == "menu" {
+      Button(routes.title.resolve(resolveText)) { expanded.toggle() }
+        .frame(minHeight: 44)
+        .popover(isPresented: $expanded) {
+          ScrollView {
+            if routes.section.composition != nil {
+              custom
+            } else {
+              VStack { ForEach(routes.buttons, id: \.id) { destination($0) } }
+            }
+          }
+          .frame(idealWidth: 320, idealHeight: 360).padding()
+        }
+    } else {
+      bar
+    }
+  }
+
+  private var bar: some View {
     ScrollViewReader { proxy in
       Group {
-        if routes.rail {
+        if routes.section.composition != nil {
+          if routes.rail {
+            ScrollView { custom }.frame(width: CGFloat(routes.spec.railWidth))
+          } else {
+            custom.fixedSize(horizontal: false, vertical: true)
+          }
+        } else if routes.rail {
           ScrollView(.vertical) {
             VStack(spacing: 4) {
               ForEach(routes.buttons, id: \.id) { destination($0) }
@@ -1991,9 +2067,10 @@ private struct DengNavigationView: View {
   private func destination(_ item: DengUiButton) -> some View {
     let selected = item.id == routes.spec.selected
     let title = item.label.resolve(resolveText)
-    let rail = routes.rail
+    let rail = routes.spec.style != "rail" && (routes.rail || routes.spec.style == "top" || routes.spec.style == "menu")
     let layout = rail ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 3))
     return Button {
+      expanded = false
       onTrigger(item.action)
     } label: {
       layout {
@@ -2012,7 +2089,8 @@ private struct DengNavigationView: View {
       }
       .padding(.horizontal, rail ? 14 : 6)
       .padding(.vertical, rail ? 8 : 6)
-      .frame(maxWidth: .infinity, minHeight: rail ? 48 : 54, alignment: rail ? .leading : .center)
+      .frame(maxWidth: routes.section.composition == nil ? .infinity : nil,
+             minHeight: rail ? 48 : 54, alignment: rail ? .leading : .center)
       .foregroundStyle(Color(rgb: selected ? palette.surface : palette.muted))
       .background(selected ? Color(rgb: palette.accent) : Color.clear,
                   in: RoundedRectangle(cornerRadius: min(16, CGFloat(style.radius))))

@@ -15,6 +15,22 @@ final class DengSemanticUITests: XCTestCase {
     XCTAssertEqual(DengUiTone.accent.color(in: nil), .accentColor)
   }
 
+  func testCustomNavigationSeparatesDestinationsFromAccessoryControls() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../ui/__snapshot__/navigation_content.json")
+    var screen = try JSONDecoder().decode(DengUiScreen.self, from: Data(contentsOf: url))
+    let routes = try XCTUnwrap(screen.destinations)
+    XCTAssertTrue(routes.top && !routes.rail)
+    XCTAssertEqual(routes.buttons.map(\.id), ["shop", "cart", "later"])
+    XCTAssertEqual(routes.spec.selected, "cart")
+    XCTAssertTrue(routes.buttons.last?.disabled == true)
+    screen.navigation?.style = "sidebar"
+    XCTAssertNil(screen.destinations)
+    screen.navigation?.style = "top"
+    screen.navigation?.destinations = ["cart", "unknown"]
+    XCTAssertNil(screen.destinations)
+  }
+
   func testCompositionUsesExistingItemsAndValidatesReferences() throws {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .appendingPathComponent("../../../../ui/__snapshot__/composition.json")

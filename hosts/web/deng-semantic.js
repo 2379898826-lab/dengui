@@ -73,7 +73,7 @@ function checkmark() {
   return icon;
 }
 
-export function mountSemantic(root, core, key, { resolveText = defaultText, avatar, renderRow, onError = console.error } = {}) {
+export function mountSemantic(root, core, key, { resolveText = defaultText, avatar, renderRow, destinationHref, onError = console.error } = {}) {
   const session = createSession();
   const text = (label) => label?.kind === 'key' ? resolveText(label.key, label.args ?? {}) : label?.text ?? '';
   const main = node('div', 'du-screen');
@@ -755,7 +755,7 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
     reconcile(list,[visit(tree,list.firstElementChild)]);
   }
 
-  function paintSections(container, sections, scope, motion) {
+  function paintSections(container, sections, scope, motion, routes) {
     const now = performance.now();
     const old = cache.get(scope) ?? new Map();
     const next = new Map();
@@ -769,7 +769,7 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
       const parts = [];
       const header = prev?.header ?? node('h2');
       const footer = prev?.footer ?? node('p', 'du-footer');
-      if (section.header) {
+      if (!routes && section.header) {
         const label = text(section.header);
         if (header.textContent !== label) header.textContent = label;
         parts.push(header);
@@ -789,6 +789,10 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
         const id = item.id ?? item.button?.id ?? item.hero?.id ?? item.banner?.id ?? item.graphic?.id ?? idx;
         const prior = prev?.rows.get(id);
         if (prev && !changed && (order.next().value !== id || prior?.kind !== item.kind)) changed = true;
+        if (routes?.has(id)) {
+          rows.set(id,{kind:item.kind,el:routes.get(id).el});
+          continue;
+        }
         if (passive.has(idx)) {
           rows.set(id,{kind:item.kind,el:null});
           continue;
@@ -880,17 +884,22 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
   // from a bottom bar to a rail. Selection always follows the reducer.
   function navigationKey(e) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented) return;
-    const enabled = [...navigation.querySelectorAll('button:enabled')];
+    const enabled = [...navigation.querySelectorAll('.du-destination:is(button:enabled,a[href])')];
     const index = enabled.indexOf(e.target);
     if (index < 0) return;
-    const rail = main.dataset.duNavigation === 'rail';
-    const next = rail ? 'ArrowDown' : 'ArrowRight';
-    const prev = rail ? 'ArrowUp' : 'ArrowLeft';
+    // Follow the actual axis of the destination group, including custom
+    // headers whose links stack only when the mobile menu opens.
+    const group = e.target.closest('[data-du-node=row],[data-du-node=column]');
+    const layout = group && navigation.contains(group) ? getComputedStyle(group) : null;
+    const vertical = layout ? layout.display === 'block' || layout.flexDirection === 'column'
+      : main.dataset.duNavigation === 'rail' || navigation.dataset.style === 'menu';
+    const next = vertical ? 'ArrowDown' : 'ArrowRight';
+    const prev = vertical ? 'ArrowUp' : 'ArrowLeft';
     let target;
     if (e.key === 'Home') target = enabled[0];
     else if (e.key === 'End') target = enabled.at(-1);
     else if (e.key === next || e.key === prev) {
-      const dir = !rail && getComputedStyle(navigation).direction === 'rtl' ? -1 : 1;
+      const dir = !vertical && getComputedStyle(navigation).direction === 'rtl' ? -1 : 1;
       target = enabled[(index + (e.key === next ? dir : -dir) + enabled.length) % enabled.length];
     } else return;
     e.preventDefault();
@@ -900,6 +909,8 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
   function clearNavigation() {
     if (!navigation) return;
     navigation.removeEventListener('keydown', navigationKey);
+    document.removeEventListener('click', closeMenu);
+    cache.delete('navigation');
     navigation.remove();
     navigation = null;
     destinations.clear();
@@ -907,14 +918,42 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
     main.style.removeProperty('--du-rail');
   }
 
+  function closeMenu(event) {
+    const menu = navigation?.querySelector(':scope > details[open]');
+    if (menu && (!menu.contains(event.target) || event.target.closest('.du-destination'))) menu.open = false;
+  }
+
   function paintNavigation(nav, section) {
     if (!nav) return clearNavigation();
     if (!navigation) {
       navigation = node('nav', 'du-navigation');
       navigation.addEventListener('keydown', navigationKey);
+      document.addEventListener('click', closeMenu);
       main.prepend(navigation);
     }
-    const layout = nav.rail_width ? 'rail' : 'bar';
+    const layout = nav.rail_width ? 'rail' : ['top','menu','tabs'].includes(nav.style) ? 'top' : 'bar';
+    const style = nav.style ?? 'automatic';
+    navigation.dataset.style = style;
+    navigation.classList.toggle('du-custom', !!section.composition);
+    let panel = navigation;
+    if (style === 'menu') {
+      let menu = navigation.querySelector(':scope > details');
+      if (!menu) {
+        menu = node('details');
+        const toggle = node('summary');
+        menu.append(toggle, node('div','du-menu'));
+        menu.addEventListener('keydown', e => {
+          if (e.key === 'Escape' && menu.open) {
+            e.preventDefault();
+            menu.open = false;
+            toggle.focus();
+          }
+        });
+        navigation.replaceChildren(menu);
+      }
+      menu.firstElementChild.textContent = text(section.header);
+      panel = menu.lastElementChild;
+    }
     const moved = main.dataset.duNavigation !== layout;
     main.dataset.duNavigation = layout;
     main.style.setProperty('--du-rail', nav.rail_width + 'px');
@@ -922,12 +961,26 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
     const focus = navigation.contains(document.activeElement) ? document.activeElement.dataset.duId : null;
     const next = new Map();
     let changed = false;
-    const nodes = section.items.map(({button:b}) => {
+    const ids = nav.destinations && new Set(nav.destinations);
+    const nodes = section.items.filter(item => !ids || ids.has(item.button?.id)).map(({button:b}) => {
       const label = text(b.label);
-      const signature = JSON.stringify([label, b.icon, b.disabled, b.action]);
+      // Only local fragment links may bypass native button behavior. A
+      // confirmation must always complete before any navigation happens.
+      const target = !b.disabled && !b.action.confirm && destinationHref?.(b.id);
+      const href = typeof target === 'string' && target.startsWith('#') ? target : null;
+      const signature = JSON.stringify([label, b.icon, b.disabled, b.action, href]);
       let entry = destinations.get(b.id);
       if (entry?.signature !== signature) {
-        const el = control(b.id, '', undefined, 'du-destination');
+        const el = href ? bind(node('a','du-destination'), b.id) : control(b.id, '', undefined, 'du-destination');
+        if (href) {
+          el.href = href;
+          el.addEventListener('click', event => {
+            if (!interactive(el)) return event.preventDefault();
+            if (!event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+              press('activate', {id:b.id});
+            }
+          });
+        }
         if (b.icon) el.append(symbol(b.icon));
         el.append(node('span', '', label));
         el.disabled = b.disabled;
@@ -935,17 +988,22 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
       }
       if (b.id === nav.selected) {
         changed = !entry.el.hasAttribute('aria-current');
-        entry.el.setAttribute('aria-current', 'page');
+        entry.el.setAttribute('aria-current', href ? 'location' : 'page');
       } else entry.el.removeAttribute('aria-current');
       next.set(b.id, entry);
       return entry.el;
     });
-    reconcile(navigation, nodes);
+    if (section.composition) {
+      paintSections(panel,[section],'navigation',null,next);
+    } else {
+      cache.delete('navigation');
+      reconcile(panel, nodes);
+    }
     destinations = next;
     if (focus && !navigation.contains(document.activeElement)) {
       next.get(focus)?.el.focus({preventScroll:true});
     }
-    if (changed || moved) {
+    if ((changed || moved) && !section.composition && style !== "menu") {
       const selected = next.get(nav.selected).el;
       const box = navigation.getBoundingClientRect(), item = selected.getBoundingClientRect();
       navigation.scrollBy({
@@ -958,7 +1016,6 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
 
   function paintRoot(initial) {
     const { sections, style, navigation:nav } = screen;
-    paintNavigation(nav, sections[0]);
     const layout = nav ? screen.layout.slice(1) : screen.layout;
     const grouped = content.classList.contains('du-layout');
     if (grouped !== !!layout) {
@@ -966,6 +1023,7 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
       content.classList.toggle('du-layout', !!layout);
       cache.clear();
     }
+    paintNavigation(nav, sections[0]);
     if (!layout) {
       paintSections(content, sections, 'root', {
         ms: style?.motion_ms, curve: 'EaseOut', fade: true, rise: 0, scale: 100,
