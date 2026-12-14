@@ -234,7 +234,7 @@ struct DengGraphic: View {
         selected = nil
         camera = DengChartCamera()
       } label: {
-        Text(camera.scale.formatted(.number.precision(.fractionLength(0...2))) + "×")
+        Text(Double(camera.scale).formatted(.number.precision(.fractionLength(0...2))) + "×")
           .monospacedDigit()
       }.disabled(camera.scale <= 1).accessibilityLabel("Reset zoom")
       Button("+") {
@@ -250,7 +250,7 @@ struct DengGraphic: View {
       Text(title).font(.headline)
       Text(summary).font(.subheadline).monospacedDigit().foregroundStyle(muted)
       if let chart = graphic.chart, chart.legend == .top { legend(chart) }
-      Canvas { context, size in
+      Canvas { [camera] context, size in
         let inner = CGRect(origin: .zero, size: size).insetBy(dx: margin, dy: margin)
         guard !inner.isEmpty else { return }
         let view = graphic.viewport
