@@ -22,12 +22,15 @@ final class DengSemanticUITests: XCTestCase {
     let screen = try JSONDecoder().decode(DengUiScreen.self, from: data)
     let section = try XCTUnwrap(screen.sections.first)
     let nodes = try XCTUnwrap(section.checkedComposition).children
-    XCTAssertEqual(section.items.count, 4)
+    XCTAssertEqual(section.items.count, 5)
     XCTAssertEqual(nodes[0].control?.style, "filled")
     guard case .button(let locked) = section.items[1] else { return XCTFail("missing button") }
     XCTAssertTrue(locked.disabled)
     XCTAssertEqual(nodes[2].children.first?.caption, .literal("On"))
     XCTAssertEqual(nodes[3].children.count, 2)
+    guard case .actionRow = section.items[4] else { return XCTFail("missing action row") }
+    XCTAssertEqual(nodes[4].control?.style, "outlined")
+    XCTAssertEqual(nodes[4].children.first?.children.last?.caption, .literal("Ada"))
     let bad = String(decoding: data, as: UTF8.self)
       .replacingOccurrences(of: "\"filled\"", with: "\"unknown\"")
     let invalid = try JSONDecoder().decode(DengUiScreen.self, from: Data(bad.utf8))

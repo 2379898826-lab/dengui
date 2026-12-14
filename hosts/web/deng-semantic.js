@@ -719,7 +719,7 @@ export function mountSemantic(root, core, key, { resolveText = defaultText, avat
         btn.dataset.appearance = n.control.style;
         btn.classList.add('du-custom-control');
         btn.classList.toggle('du-selected',selected);
-        btn.classList.toggle('du-danger-control',source.role === 'destructive');
+        btn.classList.toggle('du-danger-control',source.role === 'destructive' || source.tone === 'destructive');
         btn.setAttribute('aria-label',title);
         if (btn.localName === 'button') btn.disabled = !!source.disabled;
         if (toggle || picker) {

@@ -24,7 +24,7 @@ the application progressively take control of presentation.**
    keyboard operation and accessibility attached to those controls.
    Resizing or restyling must never synthesize user actions.
 
-Navigation, buttons, toggles and pickers follow this principle. Apply it
+Navigation, buttons, toggles, pickers and action rows follow this principle. Apply it
 when evolving progress indicators and charts, too.
 For example, changing a destination from a bottom bar item to a sidebar
 item preserves its ID and event. A theme switch beside it remains a regular
@@ -557,7 +557,8 @@ For charts, match the result of `@ui.chart(...)` and pass the `Ok` item to
 
 ### Style buttons, toggles and pickers
 
-Wrap the original item in `@ui.item` inside a composition. Leave it unchanged
+Wrap a button, toggle, picker or action row in `@ui.item` inside a
+composition. Leave it unchanged
 for the host's normal control. Use `.style(Plain)`, `.style(Outlined)` or
 `.style(Filled)` for a preset. Use `.content` to build the visible label.
 You can combine these modifiers in either order. `.style(Automatic)` resets
@@ -565,17 +566,44 @@ the preset and keeps any custom content.
 
 ```mbt
 let save = @ui.ui_button("save", Literal("Save"), @ui.ui_event(1))
-let button = @ui.item(Button(save)).style(Filled).content(c =>
-  @ui.row([c.label(), @ui.text("hint", Literal("↓"))], gap=6)
-)
-let section = @ui.compose("actions", button)
+let alerts = @ui.item(Toggle(
+  id="alerts", title=Literal("Alerts"), checked=true,
+  subtitle=None, action=@ui.ui_event(2),
+))
+let controls = @ui.column([
+  @ui.text("heading", Literal("Settings")),
+  alerts,
+  @ui.item(Button(save)).style(Filled),
+], gap=12).style(Outlined).content(c => {
+  if c.kind is Toggle && c.selected {
+    @ui.row([c.label(), @ui.text("mark", Literal("✓"))], gap=6)
+  } else {
+    c.label()
+  }
+})
+let section = @ui.compose("actions", controls)
 ```
 
-The builder receives a read-only `UiControlLabel` with the control's `id`,
-localized `title`, `disabled` and `selected` flags, and an optional `value`.
-`c.label()` renders the title. A toggle exposes its checked state through
-`selected`. A picker calls the builder once per option, in declaration order,
-with the option's title, value and selection. To stack the options use
+Apply either modifier to a row, column or overlay to share it with descendant
+controls. The nearest style and the nearest builder win independently. In
+the example, Alerts inherits both settings. Save uses the same builder with
+a filled background. The heading keeps its own typography. Fields, charts
+and other unsupported items also ignore inherited settings. Applying a
+custom label directly to an unsupported item fails layout validation.
+
+The builder receives a read-only `UiControlLabel` when the composition is
+built. `c.label()` renders the localized title. Use `c.id` for the semantic
+control ID, `c.disabled` for availability and `c.kind` to share one builder.
+
+| Kind | Title and state |
+| --- | --- |
+| `Button` | The original button label. |
+| `Toggle` | The title, optional `subtitle` and checked state in `selected`. |
+| `Picker` | One call per option in order, with its title, string `value` and `selected` flag. |
+| `ActionRow` | The title, optional `subtitle` and localized row value in `detail`. |
+| `Destination` | The original navigation label and current selection. Accessory buttons keep kind `Button`. |
+
+To stack the options of a picker use
 `.content(c => c.label(), vertical=true, gap=10)`.
 
 Build labels from text, images, spacers and layout nodes. Nested controls

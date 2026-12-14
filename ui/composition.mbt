@@ -20,6 +20,8 @@ pub struct UiNode {
   priv spec : NodeSpec
   priv leaf : UiItem?
   priv children : Array[UiNode]
+  priv preset : UiControlStyle?
+  priv labels : ControlContent?
 }
 
 ///|
@@ -101,7 +103,7 @@ fn node(
     control: None,
     caption: None,
   }
-  { spec, leaf, children: children.copy(), }
+  { spec, leaf, children: children.copy(), preset: None, labels: None, }
 }
 
 ///|
@@ -250,15 +252,43 @@ pub fn[T] responsive(
 }
 
 ///|
-fn UiNode::flatten(self : UiNode, items : Array[UiItem]) -> NodeSpec {
+fn UiNode::flatten(
+  self : UiNode,
+  items : Array[UiItem],
+  destinations : Map[String, (UiButton, Bool)]?,
+) -> NodeSpec {
   // Bound expansion before serialization too. Repeated references to the
   // same child can otherwise expand exponentially in a small input program.
   let mut remaining = 512
-  fn visit(n : UiNode, depth : Int32, passive : Bool) -> NodeSpec {
+  fn visit(
+    n : UiNode,
+    depth : Int32,
+    passive : Bool,
+    inherited : UiControlStyle,
+    builder : ControlContent?,
+  ) -> NodeSpec {
     remaining -= 1
     if remaining < 0 || depth > 32 {
       remaining = -1
       return { ..n.spec, kind: "invalid", }
+    }
+    // Resolve scopes within the bounded traversal. A control never
+    // propagates its own builder into the label it produces.
+    let preset = n.preset.unwrap_or(inherited)
+    let labels = if n.labels is Some(_) { n.labels } else { builder }
+    let n = if n.spec.kind is ("row" | "column" | "overlay") {
+      n
+    } else if !passive &&
+      destinations is Some(routes) &&
+      n.leaf is Some(Button(b)) &&
+      routes.get(b.id) is Some((original, selected)) {
+      // Restore the destination before the builder reads the label or state.
+      let target = { ..n, leaf: Some(Button(original)), }
+      target.resolve_control(preset, labels, Some(selected))
+    } else if !passive {
+      n.resolve_control(preset, labels, None)
+    } else {
+      n
     }
     // Decorative text belongs to the hit target. Keep it out of the flat
     // item list so older hosts still see exactly one control per item.
@@ -280,7 +310,13 @@ fn UiNode::flatten(self : UiNode, items : Array[UiItem]) -> NodeSpec {
     let children = []
     for child in n.children {
       children.push(
-        visit(child, depth + 1, passive || n.spec.control is Some(_)),
+        visit(
+          child,
+          depth + 1,
+          passive || n.spec.control is Some(_),
+          preset,
+          labels,
+        ),
       )
       if remaining < 0 {
         break
@@ -288,7 +324,7 @@ fn UiNode::flatten(self : UiNode, items : Array[UiItem]) -> NodeSpec {
     }
     { ..n.spec, slot, children, }
   }
-  visit(self, 1, false)
+  visit(self, 1, false, Automatic, None)
 }
 
 ///|
@@ -299,8 +335,19 @@ pub fn compose(
   header~ : UiText? = None,
   footer~ : UiText? = None,
 ) -> UiGroup {
+  root.compose_group(id, header, footer, None)
+}
+
+///|
+fn UiNode::compose_group(
+  self : UiNode,
+  id : String,
+  header : UiText?,
+  footer : UiText?,
+  destinations : Map[String, (UiButton, Bool)]?,
+) -> UiGroup {
   let items = []
-  let tree = root.flatten(items)
+  let tree = self.flatten(items, destinations)
   { ..stack([ui_section(id, items, header~, footer~)]), tree: Some(tree), }
 }
 

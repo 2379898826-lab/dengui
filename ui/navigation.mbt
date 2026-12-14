@@ -159,23 +159,16 @@ pub fn UiNavigation::content(
     button: b,
   })
   let ids = entries.map(it => it.id)
-  let group = compose(
+  let originals : Map[String, (UiButton, Bool)] = Map([])
+  for entry in entries {
+    originals[entry.id] = (entry.button, entry.selected)
+  }
+  let group = build(entries).compose_group(
     self.spec.section,
-    build(entries),
-    header=Some(self.title),
+    Some(self.title),
+    None,
+    Some(originals),
   )
-  // A custom view can place a route, but cannot replace its action or
-  // disabled state by providing another button with the same ID.
-  let originals : Map[String, UiButton] = Map([])
-  for b in self.buttons {
-    originals[b.id] = b
-  }
-  let items = group.sections[0].items
-  for i, child in items {
-    if child is Button(b) && originals.get(b.id) is Some(original) {
-      items[i] = Button(original)
-    }
-  }
   {
     ..self,
     spec: { ..self.spec, destinations: Some(ids), },

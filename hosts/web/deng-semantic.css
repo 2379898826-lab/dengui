@@ -434,10 +434,10 @@ body > main:only-of-type > .du-styled:not(.du-split,[data-du-navigation]) > .du-
 .du-node > .du-custom-control[data-appearance=outlined] { border-color: currentColor; }
 .du-node > .du-custom-control.du-danger-control { --du-accent: var(--du-danger); }
 .du-node > .du-custom-control.du-selected,
-.du-node > .du-custom-control[data-appearance=filled][data-kind=button] {
+.du-node > .du-custom-control[data-appearance=filled]:is([data-kind=button],[data-kind=action_row]) {
   color: var(--du-active); background: var(--du-accent);
 }
-.du-node > .du-custom-control[data-appearance=filled]:not(.du-selected,[data-kind=button]) {
+.du-node > .du-custom-control[data-appearance=filled]:not(.du-selected,[data-kind=button],[data-kind=action_row]) {
   color: var(--du-ink); background: var(--du-fill);
 }
 .du-custom-control:focus-visible { outline: 3px solid currentColor; outline-offset: -4px; }

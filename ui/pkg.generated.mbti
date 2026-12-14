@@ -248,7 +248,19 @@ pub(all) struct UiConfirm {
 pub fn UiConfirm::from_json_value(@json.Json) -> Result[Self, String]
 pub fn UiConfirm::to_json_value(Self) -> @json.Json
 
+#derive(Eq, @debug.Debug)
+pub(all) enum UiControlKind {
+  Button
+  Toggle
+  Picker
+  ActionRow
+  Destination
+}
+
 pub struct UiControlLabel {
+  kind : UiControlKind
+  subtitle : UiText?
+  detail : UiText?
   id : String
   title : UiText
   value : String?

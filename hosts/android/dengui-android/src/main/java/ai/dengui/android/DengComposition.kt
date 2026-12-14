@@ -106,7 +106,7 @@ data class DengNode internal constructor(
             if (control == null) require(nodes.length() == 0)
             else {
               val count = when (val item = items[slot]) {
-                is DengUiItem.Button, is DengUiItem.Toggle -> 1
+                is DengUiItem.Button, is DengUiItem.Toggle, is DengUiItem.ActionRow -> 1
                 is DengUiItem.Picker -> item.options.size.also { require(it >= 2) }
                 else -> error("Unsupported control")
               }
@@ -264,6 +264,9 @@ private fun NodeScope.StyledItem(n: DengNode, box: Modifier, appearance: DengNod
   } else if (item is DengUiItem.Toggle) {
     Target(n, 0, box, appearance.style, item.id, item.title.resolve(resolve),
       item.action, Role.Switch, item.checked)
+  } else if (item is DengUiItem.ActionRow) {
+    Target(n, 0, box, appearance.style, item.id, item.title.resolve(resolve),
+      item.action, Role.Button, false, item.disabled, item.tone == DengUiTone.Destructive)
   } else if (item is DengUiItem.Button) {
     val b = item.button
     val role = if (navigation?.destinations?.contains(b.id) == true) Role.Tab else Role.Button

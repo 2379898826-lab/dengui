@@ -690,7 +690,7 @@ struct DengNode: Codable, Equatable, Sendable {
         guard ["automatic", "plain", "outlined", "filled"].contains(control.style) else { return false }
         let expected: Int
         switch items[node.slot] {
-        case .button, .toggle: expected = 1
+        case .button, .toggle, .actionRow: expected = 1
         case .picker(_, _, _, _, let options) where options.count >= 2: expected = options.count
         default: return false
         }
@@ -831,19 +831,29 @@ private struct DengNodeView: View {
     .contentShape(Rectangle())
   }
 
+  private func styledAction(_ control: DengNode.Control, id: String, label: DengUiText,
+                            action: DengUiAction, disabled: Bool, destructive: Bool) -> some View {
+    let selected = selectedRoute == id
+    let title = label.resolve(resolve)
+    return DengSemanticActionControl(action: action, role: destructive ? .destructive : nil,
+                                     disabled: disabled, onTrigger: activate) {
+      controlLabel(control, index: 0, title: title, selected: selected,
+                   primary: true, destructive: destructive)
+    }
+    .buttonStyle(.plain).accessibilityLabel(Text(verbatim: title))
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .dengControlID(id, disabled: disabled)
+    .id(id)
+  }
+
   @ViewBuilder private func styledControl(_ control: DengNode.Control) -> some View {
     switch items[node.slot] {
     case .button(let button):
-      let selected = selectedRoute == button.id
-      let title = button.label.resolve(resolve)
-      Button { activate(button.action) } label: {
-        controlLabel(control, index: 0, title: title, selected: selected,
-                     primary: true, destructive: button.role == .destructive)
-      }
-      .buttonStyle(.plain).disabled(button.disabled).accessibilityLabel(Text(verbatim: title))
-      .accessibilityAddTraits(selected ? .isSelected : [])
-      .dengControlID(button.id, disabled: button.disabled)
-      .id(button.id)
+      styledAction(control, id: button.id, label: button.label, action: button.action,
+                   disabled: button.disabled, destructive: button.role == .destructive)
+    case .actionRow(let id, let title, _, _, _, _, let tone, _, let disabled, let action):
+      styledAction(control, id: id, label: title, action: action, disabled: disabled,
+                   destructive: tone == .destructive)
     case .toggle(let id, let name, _, let checked, let action):
       let title = name.resolve(resolve)
       Button { activate(action) } label: {
